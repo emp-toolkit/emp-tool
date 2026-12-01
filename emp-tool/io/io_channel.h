@@ -69,10 +69,10 @@ class IOChannel { public:
 		size_t space = length;
 		void * aligned = std::align(alignof(uint64_t), sizeof(uint64_t), ptr, space);
 		if(aligned == nullptr)
-			recv_data(data, length);
+			recv_bool_bytes(data, length);
 		else{
 			size_t diff = length - space;
-			recv_data(data, diff);
+			recv_bool_bytes(data, diff);
 			recv_bool_aligned((bool*)aligned, length - diff);
 		}
 	}
@@ -123,13 +123,33 @@ class IOChannel { public:
                         
 		}
 		if (8*i != length)
-			recv_data(data + 8*i, length - 8*i);
+			recv_bool_bytes(data + 8*i, length - 8*i);
 	}
 
 
 	private:
 	T& derived() {
 		return *static_cast<T*>(this);
+	}
+
+	// Receive bools sent one per byte. The bytes come from the peer, so accept
+	// only 0 and 1: any other value stored in a bool is undefined behavior, and
+	// a caller that indexes a two-entry table with it reads past the table.
+	// Calls recv_data at least once, even for length 0, as send_bool calls
+	// send_data: a channel that switches direction on each call (HighSpeedNetIO)
+	// must see the same sequence on both sides.
+	void recv_bool_bytes(bool * data, size_t length) {
+		unsigned char tmp[64];
+		do {
+			size_t n = length < sizeof(tmp) ? length : sizeof(tmp);
+			recv_data(tmp, n);
+			for (size_t i = 0; i < n; ++i) {
+				if (tmp[i] > 1) error("recv_bool: received byte is not 0 or 1");
+				data[i] = (tmp[i] == 1);
+			}
+			data += n;
+			length -= n;
+		} while (length > 0);
 	}
 };
 }

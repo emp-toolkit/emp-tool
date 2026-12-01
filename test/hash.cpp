@@ -1,9 +1,37 @@
 #include "emp-tool/emp-tool.h"
 #include <iostream>
+#include <vector>
 using namespace std;
 using namespace emp;
 
+// put() hashes its inputs in the order they were put, whatever their sizes:
+// short inputs are buffered, and one of HASH_BUFFER_SIZE bytes or more goes
+// straight to the hash, after the buffered ones.
+static bool put_keeps_order() {
+	const int sizes[][3] = {{100, HASH_BUFFER_SIZE, 0}, {100, HASH_BUFFER_SIZE + 1, 7},
+	                        {HASH_BUFFER_SIZE - 1, HASH_BUFFER_SIZE, 1}, {1, 2, 3 * HASH_BUFFER_SIZE},
+	                        {HASH_BUFFER_SIZE / 2, HASH_BUFFER_SIZE / 2, HASH_BUFFER_SIZE}};
+	PRG prg(&zero_block);
+	for (const auto &s : sizes) {
+		std::vector<char> all(s[0] + s[1] + s[2]);
+		prg.random_data(all.data(), all.size());
+		char inc[Hash::DIGEST_SIZE], once[Hash::DIGEST_SIZE];
+		Hash h;
+		h.put(all.data(), s[0]);
+		h.put(all.data() + s[0], s[1]);
+		h.put(all.data() + s[0] + s[1], s[2]);
+		h.digest(inc);
+		Hash::hash_once(once, all.data(), all.size());
+		if (memcmp(inc, once, sizeof(inc)) != 0) return false;
+	}
+	return true;
+}
+
 int main() {
+	bool order_ok = put_keeps_order();
+	cout << "put keeps input order: " << order_ok << endl;
+	if (!order_ok) return 1;
+
 	Hash hash;
 
 	char * data = new char[1024*1024];

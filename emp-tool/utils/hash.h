@@ -23,15 +23,18 @@ class Hash { public:
 		EVP_MD_CTX_destroy(mdctx);
 	}
 	void put(const void * data, int nbyte) {
+		if (nbyte < 0) error("Hash::put: negative byte count");
+		// Hash the buffered bytes before any input that does not fit after
+		// them, so the digest covers the inputs in the order they were put.
+		if (nbyte > HASH_BUFFER_SIZE - size && size > 0) {
+			EVP_DigestUpdate(mdctx, buffer, size);
+			size = 0;
+		}
 		if (nbyte >= HASH_BUFFER_SIZE)
 			EVP_DigestUpdate(mdctx, data, nbyte);
-		else if(size + nbyte < HASH_BUFFER_SIZE) {
+		else {
 			memcpy(buffer+size, data, nbyte);
 			size+=nbyte;
-		} else {
-			EVP_DigestUpdate(mdctx, buffer, size);
-			memcpy(buffer, data, nbyte);
-			size = nbyte;
 		}
 	}
 	void put_block(const block* blk, int nblock=1){

@@ -48,8 +48,13 @@ class SenderSubChannel : public SubChannel { public:
 	void flush() {
 		flushes++;
 		send_data_raw(buf, ptr);
+		// Pad the stream to a whole number of NETWORK_BUFFER_SIZE2 chunks; the
+		// receiver discards the padding. Send zeros: the pad can be longer than
+		// the space left in buf after ptr, since a direct send in send_data
+		// leaves counter unaligned.
+		static const char zeros[NETWORK_BUFFER_SIZE2] = {};
 		if (counter % NETWORK_BUFFER_SIZE2 != 0)
-			send_data_raw(buf + ptr, NETWORK_BUFFER_SIZE2 - counter % NETWORK_BUFFER_SIZE2);
+			send_data_raw(zeros, NETWORK_BUFFER_SIZE2 - counter % NETWORK_BUFFER_SIZE2);
 		fflush(stream);
 		ptr = 0;
 	}
