@@ -261,6 +261,12 @@ metadata is numeric (see the README's version guidance).
   different transcript for the same data, and so grind a later Fiat-Shamir
   challenge for free. `recv_bool` now aborts unless they are zero, so every
   bool vector has one wire encoding.
+- `Point::from_bin`, and so `recv_pt`, accepted the compressed (`0x02`/`0x03`)
+  and hybrid (`0x06`/`0x07`) SEC1 forms of a point as well as the uncompressed
+  form `to_bin` writes: three byte strings, and three Fiat-Shamir transcripts,
+  for one point. `from_bin` now aborts unless the bytes are the uncompressed
+  encoding, so every point has one wire encoding. Reported by tcp-raw
+  (https://github.com/tcp-raw).
 
 ## v1.0.0-alpha.2
 
