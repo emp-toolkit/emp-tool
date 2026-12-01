@@ -309,6 +309,36 @@ int main() {
 		ok = ok && infinity_rejected && malformed_rejected;
 	}
 
+	// Every point has one wire encoding: the uncompressed form to_bin writes.
+	// OpenSSL decodes the compressed and hybrid forms of the same point, and
+	// from_bin must refuse them, also through recv_pt.
+	{
+		const std::vector<unsigned char> u = tmp;   // a's canonical encoding
+		const unsigned char y_odd = u[size - 1] & 1;
+		std::vector<unsigned char> compressed(u.begin(), u.begin() + 1 + (size - 1) / 2);
+		compressed[0] = (unsigned char)(0x02 | y_odd);
+		std::vector<unsigned char> hybrid = u;
+		hybrid[0] = (unsigned char)(0x06 | y_odd);
+		std::vector<unsigned char> truncated(u.begin(), u.end() - 1);
+		std::vector<unsigned char> trailing = u;
+		trailing.push_back(0);
+		bool rejected = true;
+		for (const auto *enc : {&compressed, &hybrid, &truncated, &trailing})
+			rejected = rejected && dies([&] {
+				Point p;
+				p.from_bin(&G, enc->data(), (int64_t)enc->size());
+			});
+		uint32_t len = (uint32_t)compressed.size();
+		std::vector<unsigned char> wire(sizeof(len));
+		std::memcpy(wire.data(), &len, sizeof(len));
+		wire.insert(wire.end(), compressed.begin(), compressed.end());
+		MemoryIO io(std::move(wire));
+		Point p;
+		rejected = rejected && dies([&] { io.recv_pt(&G, &p); });
+		cout << "non-canonical point encodings rejected: " << rejected << endl;
+		ok = ok && rejected;
+	}
+
 	// Signed public point counts must fail before pointer arithmetic or
 	// conversion to an unsigned library size.
 	{

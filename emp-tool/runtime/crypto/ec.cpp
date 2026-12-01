@@ -353,6 +353,14 @@ size_t Point::size() const {
 void Point::from_bin(ECGroup * g, const unsigned char * buf, int64_t buf_len) {
 	expecting(g != nullptr, "Point::from_bin: null group");
 	expecting(buf_len >= 0, "Point::from_bin: negative length");
+	// Accept only the encoding to_bin writes: uncompressed SEC1, 0x04 || X || Y.
+	// oct2point also decodes the compressed (0x02/0x03 || X) and hybrid
+	// (0x06/0x07 || X || Y) forms of the same point. The Fiat-Shamir transcript
+	// absorbs the wire bytes, so each point must have exactly one encoding.
+	const int64_t field_bytes = (EC_GROUP_get_degree(g->ec_group()) + 7) / 8;
+	expecting(buf != nullptr && buf_len == 1 + 2 * field_bytes &&
+	              buf[0] == POINT_CONVERSION_UNCOMPRESSED,
+	          "Point::from_bin: not an uncompressed point encoding");
 	// If already initialized against a different group, drop the old
 	// point and re-allocate against `g`; otherwise the decode would run
 	// on the prior group's curve and silently ignore `g`.
@@ -371,9 +379,10 @@ void Point::from_bin(ECGroup * g, const unsigned char * buf, int64_t buf_len) {
 	// from_bin is the deserialization entry for externally-supplied bytes,
 	// so validate the decoded point before returning it. oct2point already
 	// rejects off-curve encodings, but assert the on-curve invariant
-	// explicitly so it stays local and survives a backend change. Also
-	// reject the point at infinity, which oct2point accepts: callers expect
-	// a usable group element. On a cofactor-1 curve (P-256, the only curve
+	// explicitly so it stays local and survives a backend change. Likewise
+	// reject the point at infinity, which oct2point accepts and the encoding
+	// check above already excludes: callers expect a usable group element.
+	// On a cofactor-1 curve (P-256, the only curve
 	// wired up) on-curve + non-identity implies prime-order subgroup
 	// membership, so no separate subgroup check is required.
 	expecting(EC_POINT_is_on_curve(group_->ec_group(), point_, group_->bn_ctx()) == 1,
