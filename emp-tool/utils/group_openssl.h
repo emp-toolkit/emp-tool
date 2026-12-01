@@ -102,11 +102,19 @@ inline void Point::from_bin(Group * g, const unsigned char * buf, size_t buf_len
 		group = g;
 		point = EC_POINT_new(group->ec_group);
 	}
+	// Accept only the encoding to_bin writes: uncompressed, 0x04 || X || Y.
+	// oct2point also decodes the compressed (0x02/0x03 || X) and hybrid
+	// (0x06/0x07 || X || Y) forms of the same point; refusing them gives every
+	// point one wire encoding.
+	size_t field_bytes = (EC_GROUP_get_degree(group->ec_group) + 7) / 8;
+	if(buf == nullptr || buf_len != 1 + 2 * field_bytes || buf[0] != POINT_CONVERSION_UNCOMPRESSED)
+		error("ECC FROM_BIN: not an uncompressed point encoding");
 	int ret = EC_POINT_oct2point(group->ec_group, point, buf, buf_len, group->bn_ctx);
 	if(ret == 0) error("ECC FROM_BIN");
 	// from_bin decodes untrusted bytes. oct2point already rejects off-curve
 	// encodings, but keep the on-curve check explicit, and reject the point
-	// at infinity, which oct2point accepts. P-256 has cofactor 1, so these
+	// at infinity, which oct2point accepts and the encoding check above
+	// already excludes. P-256 has cofactor 1, so these
 	// two checks also imply membership in the prime-order group.
 	if(EC_POINT_is_on_curve(group->ec_group, point, group->bn_ctx) != 1)
 		error("ECC FROM_BIN: point not on curve");
