@@ -82,8 +82,8 @@ int main(void) {
 	// hash ignored the gid, the first rows would be H(A0)^H(A1)^pb*delta and
 	// H(A0)^H(A1)^pc*delta, their XOR 0 or delta, and the evaluator would read
 	// delta off the tables. AND(a, a) is the one-gate version:
-	// table[0]^table[1]^A0 would be pa*delta. With the gid in the cipher input
-	// both differences are unstructured.
+	// table[0]^table[1]^A0 would be pa*delta. With each gid's slot map applied
+	// to the cipher input both differences are unstructured.
 	cout << "Bucket key reuse: fan-out rows unstructured ... ";
 	for (int trial = 0; trial < 16; ++trial) {
 		MITCCRH<> mi;
@@ -100,7 +100,7 @@ int main(void) {
 		block self    = t_aa[0] ^ t_aa[1] ^ a;
 		if (cmpBlock(&fan_out, &zero_block, 1) || cmpBlock(&fan_out, &delta, 1) ||
 		    cmpBlock(&self, &zero_block, 1) || cmpBlock(&self, &delta, 1)) {
-			cout << "LEAK: bucket-shared key without gid tweak\n";
+			cout << "LEAK: bucket-shared key without a slot map\n";
 			abort();
 		}
 	}

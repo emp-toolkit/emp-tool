@@ -55,6 +55,12 @@ int main() {
 #elif CRYPTO_NEG_CASE == 18
 	R256_DEC_KEY dk = {};
 	R256_ecb_decrypt_blks<-1>(blocks, &dk);
+#elif CRYPTO_NEG_CASE == 19
+	MITCCRH<4> hash;   // 16 gids per bucket: more than the 8 slot maps
+	(void)hash;
+#elif CRYPTO_NEG_CASE == 20
+	MITCCRHBulk<8, 4> hash;
+	(void)hash;
 #endif
 	return 0;
 }

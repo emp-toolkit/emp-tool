@@ -5,6 +5,31 @@ metadata is numeric (see the README's version guidance).
 
 ## Unreleased
 
+### Security
+
+- `MITCCRH`, `MITCCRHBulk`: the gids that share a bucket key
+  (`ReuseShift > 0`, default 3) are now told apart by a linear map per slot
+  instead of an XOR offset: `H(x, i) = y ⊕ E_{S ⊕ (i >> ReuseShift)}(y)` with
+  `y = c_j(x)`, `j = i mod 2^ReuseShift`, where `c_0, ..., c_7` multiply the
+  block by eight elements of GF(16) other than 0 and 1, acting on its four
+  32-bit words, and `c_0 = σ`. With the offset `y = σ(x) ⊕ T(i)`, a party
+  that chooses the hashed blocks could make two gids of a bucket hash alike:
+  the blocks `x` and `x ⊕ makeBlock(0, i ⊕ i')` (`hash_cir`), or `x` and
+  `x ⊕ makeBlock(i ⊕ i', 0)` (`hash`), gave equal outputs at gids `i` and
+  `i'` whatever secret offset they carried. An OT built from correlated OT
+  with this hash then let a receiver that chose its correlated-OT strings get
+  equal pads for two OTs and learn the XOR of the two messages it did not
+  choose. With the slot maps, two inputs of a bucket meet only on an equation
+  in the secret offset, as in the one-call tweakable hash of Chen and Tessaro
+  (ePrint 2022/080), so the hash stays correlation robust when a party
+  chooses its inputs. Affects `v1.0.0-alpha.2`, in which hashes of blocks
+  that only an honest party chooses, such as half-gate labels, were not
+  affected. `v1.0.0-alpha.1` hashed the gids of a bucket alike for every
+  input (see `v1.0.0-alpha.2`), and the 0.3.x line keys every gate
+  separately and is unaffected. Every MITCCRH output changes: both
+  parties must upgrade together, pinned wire-trace baselines must be
+  regenerated, and every dependent must be rebuilt.
+
 ### Added
 
 - Rijndael-256, Rijndael with a 256-bit block and a 256-bit key (14 rounds):
@@ -75,6 +100,14 @@ metadata is numeric (see the README's version guidance).
 
 ### Changed
 
+- `MITCCRH` and `MITCCRHBulk` take `ReuseShift` 0 to 3 only: a bucket holds
+  at most 8 gids, one per slot map, and a larger value fails to compile.
+  `hash` and `hash_cir` compute the same function, and `ReuseShift = 0` is
+  exactly the hash of Guo, Katz, Wang, Weng and Yu (ePrint 2019/1168),
+  `E_{S ⊕ i}(σ(x)) ⊕ σ(x)`, with nothing added to its input.
+- `AesLane` (`core/simd_tier.h`) gains `shuffle_bytes`, a byte shuffle within
+  each block, and `xor3`, and loses `lane_offsets`. `EMP_AES_TARGET_ATTR`
+  enables SSSE3 on the AES-NI tier.
 - Test mode is now deterministic mode, a name for what it does: randomness is
   predictable, not testing-specific. The CMake option is
   `EMP_DETERMINISTIC_MODE`, which the build also exports as a compile definition,
@@ -134,7 +167,7 @@ metadata is numeric (see the README's version guidance).
   from the parent's session ids, so it changes the parent like any other
   call on it.
 - `MITCCRH` is now a stream of single-use tweaks, the way every caller in
-  the emp stack hashes, and the previous class is `MITCCRHBulk`, unchanged.
+  the emp stack hashes, and the previous class is `MITCCRHBulk`.
   `MITCCRH<ReuseShift = 3, Ahead = 8>` has `setS`, `start_point()`,
   `next_gid()` (the first gid no hash has taken) and `hash<K, H>` /
   `hash_cir<K, H>` (in place and out of place). A call of K lanes takes the
@@ -149,7 +182,8 @@ metadata is numeric (see the README's version guidance).
   `MITCCRH<RS>` (`MITCCRH<8>` now means `ReuseShift = 8`, one key per 256
   gids), provided every K the instance hashes has `bit_ceil(K)` at most
   `2^RS`, 8 for `MITCCRH<>`. Such an instance that hashes one power-of-two
-  K gives the same bytes as before. Use `MITCCRHBulk<BatchSize, ReuseShift>`
+  K takes the same gids as before (its bytes change with the slot maps; see
+  Security). Use `MITCCRHBulk<BatchSize, ReuseShift>`
   for `renew_ks(gid)`, a K with `bit_ceil(K)` above `2^ReuseShift`, or
   `ReuseShift = 0` with K > 1. An instance that mixes K values, or hashes a
   K that is not a power of two, now aligns each call to `bit_ceil(K)`, so

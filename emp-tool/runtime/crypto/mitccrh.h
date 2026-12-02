@@ -7,33 +7,44 @@
 namespace emp {
 
 /*
- * [REF] Implementation of "Better Concrete Security for Half-Gates Garbling (in the Multi-Instance Setting)"
- * https://eprint.iacr.org/2019/1168.pdf
+ * [REF] "Better Concrete Security for Half-Gates Garbling (in the Multi-Instance Setting)"
+ *       https://eprint.iacr.org/2019/1168.pdf
+ * [REF] "Better Security-Efficiency Trade-Offs in Permutation-Based Two-Party Computation"
+ *       https://eprint.iacr.org/2022/080.pdf
  *
- * The paper's hash is MMO^E(x, i) = E_{S ⊕ i}(σ(x)) ⊕ σ(x): a fresh AES key per
- * tweak i (the gate id). Scheduling a key per gid dominates its cost, so this
- * hash amortizes the schedule over a BUCKET of 2^ReuseShift consecutive gids
- * that share the key S ⊕ (i >> ReuseShift), and moves the part of the tweak
- * the key does not carry into the cipher input:
+ * The first paper's hash is MMO^E(x, i) = E_{S ⊕ i}(σ(x)) ⊕ σ(x): a fresh AES key
+ * per tweak i (the gate id, gid), with σ(x_L ‖ x_R) = (x_L ⊕ x_R) ‖ x_L.
+ * Scheduling a key per gid dominates its cost, so this hash lets a BUCKET of
+ * 2^ReuseShift consecutive gids share the key S ⊕ (i >> ReuseShift), and lets the
+ * gid's SLOT in its bucket, j = i mod 2^ReuseShift, pick the linear map that σ is
+ * in the paper:
  *
- *   H(x, i) = y ⊕ E_{S ⊕ (i >> ReuseShift)}(y),  y = σ(x) ⊕ T(i),  T(i) = makeBlock(i, 0)
+ *   H(x, i) = y ⊕ E_{S ⊕ (i >> ReuseShift)}(y),   y = c_j(x).
  *
- * (hash_cir; hash omits σ). That is the paper's construction on the shifted
- * input x ⊕ σ^{-1}(T(i)) under tweak i >> ReuseShift, so its bound carries
- * over with the per-tweak multiplicity scaled by 2^ReuseShift: the default
- * ReuseShift = 3 costs 3 bits of the multi-instance bound and runs the
- * schedule once per 8 gids. ReuseShift = 0 keys every gid separately; T(i)
- * is applied there too, so there is one construction and one reference.
+ * The slot maps c_0, ..., c_7 are multiplications by eight elements of GF(16),
+ * none of them 0 or 1 (the field and the maps are given below), and c_0 = σ, so
+ * with ReuseShift = 0 this is the first paper's hash. hash and hash_cir compute
+ * this one function.
  *
- * The input tweak is not optional once keys are shared. Without it two gids
- * of a bucket hash a block to the same value, and a garbling caller that
- * hashes one wire label under two gates of a bucket (a wire fanning out into
- * two ANDs, or AND(a, a)) publishes rows whose XOR is 0 or Δ, handing the
- * evaluator Δ. T(i) puts every (label, gid) pair at its own cipher input; two
- * labels x, x' collide under one key only if σ(x) ⊕ σ(x') = T(i) ⊕ T(i'),
- * i.e. they differ by exactly makeBlock(0, i ⊕ i') (σ^{-1} moves the gid to
- * the low qword) — for κ-bit random labels a 2^-κ event per pair, of the kind
- * the paper's bad-event analysis already charges.
+ * The slot maps keep the hash correlation robust when the party that sees its
+ * outputs also chooses the hashed blocks, as an OT receiver chooses its strings.
+ * Under a secret offset Δ, the queries w at gid i and w' at gid i' of one bucket
+ * reach the same cipher input only if (c_j ⊕ c_j')(Δ) = c_j(w) ⊕ c_j'(w'). Distinct
+ * field elements make c_j ⊕ c_j' a bijection, so blocks chosen without Δ satisfy
+ * this with probability 2^-ρ, ρ the min-entropy of Δ; and since c_j and c_j ⊕ id
+ * are bijections too, the first paper's bound carries over with its count μ of
+ * queries per tweak taken per key, which the bucket multiplies by 2^ReuseShift.
+ * The default ReuseShift = 3 costs 3 bits of the multi-instance bound and runs the
+ * key schedule once per 8 gids. Multiplying the input by a field element is the
+ * tweak of the second paper's one-call hash, used here inside each key bucket.
+ *
+ * The slot maps are not optional once keys are shared. Without a slot term the
+ * gids of a bucket are one function, and a garbler that hashes one wire label
+ * under two gates of a bucket (a wire fanning out into two ANDs, or AND(a, a))
+ * publishes rows whose XOR is 0 or Δ. A public XOR offset, y = σ(x) ⊕ T(i), does
+ * not suffice either: the blocks w and w ⊕ σ^{-1}(T(i) ⊕ T(i')) reach the same
+ * cipher input at gids i and i' whatever Δ is, so a party that chooses its blocks
+ * gets equal outputs from two gids of a bucket.
  *
  * The tweak is a running gid, and the class owns it: setS(S) starts the stream
  * at 0 and every hash takes its gids from it. (S, gid) is the whole contract
@@ -44,8 +55,9 @@ namespace emp {
  * must stay random because the multi-instance bound rests on independent keys
  * across instances — or, with MITCCRHBulk, laid out as gid gaps with
  * renew_ks(gid); either way every hash still has a distinct (S, gid). Both
- * parties must use the same ReuseShift — it changes the keys, hence the
- * transcript.
+ * parties must use the same ReuseShift — it changes the keys and the slots, hence
+ * the transcript. ReuseShift is 0 to 3: a bucket holds at most 8 gids, one per
+ * slot map.
  *
  * Two classes implement the hash. MITCCRH is a stream of single-use tweaks, the
  * way garbling and OT extension hash: gids are taken in order, each by exactly
@@ -55,13 +67,166 @@ namespace emp {
  * the two give the same bytes wherever they take the same gids.
  */
 
-// A stream of single-use tweaks. setS(S) starts it at gid 0. A hash<K, H> or
-// hash_cir<K, H> call of K lanes takes the next run of K gids that starts at a
-// multiple of bit_ceil(K): lane k hashes its H blocks under gid g0 + k. The
-// gids the alignment passes over are never hashed, so for K a power of two the
-// stream is gapless, K gids per call. bit_ceil(K) must not exceed 2^ReuseShift,
-// so every call lies in one bucket and runs as one wide tile under one key; a
-// caller that needs more lanes per call than a bucket holds uses MITCCRHBulk.
+namespace detail {
+
+// The slot maps. A block is four 32-bit words (d3, d2, d1, d0), d0 the low word.
+// Bit b of the four words is the element (d3[b] ω + d1[b]) + (d2[b] ω + d0[b]) s
+// of GF(16) = GF(4)[s] / (s^2 + s + ω^2), where GF(4) = {0, 1, ω, ω^2} and
+// ω^2 = ω + 1. Multiplying every bit position by one element is a fixed XOR
+// network on the words, and σ is the multiplication by ω. The slots multiply by
+//
+//   j     0   1     2   3      4      5        6        7
+//   c_j   ω   ω^2   s   s + 1  s + ω  ω s + 1  ω s + ω  ω s + ω^2
+//
+// word[r] is the set of input words, as a bit mask, whose XOR is output word r.
+struct MitccrhSlotMap { uint8_t word[4]; };
+
+// Listed as the output words (d3', d2', d1', d0'), each a mask over the input
+// words d3 d2 d1 d0.
+constexpr MitccrhSlotMap mitccrh_slot_map(int d3, int d2, int d1, int d0) {
+	return MitccrhSlotMap{{(uint8_t)d0, (uint8_t)d1, (uint8_t)d2, (uint8_t)d3}};
+}
+inline constexpr MitccrhSlotMap kMitccrhSlot[8] = {
+	mitccrh_slot_map(0b1010, 0b0101, 0b1000, 0b0100),   // (d3^d1,    d2^d0,    d3,       d2      )
+	mitccrh_slot_map(0b0010, 0b0001, 0b1010, 0b0101),   // (d1,       d0,       d3^d1,    d2^d0   )
+	mitccrh_slot_map(0b0001, 0b1100, 0b0101, 0b0011),   // (d0,       d3^d2,    d2^d0,    d1^d0   )
+	mitccrh_slot_map(0b1001, 0b1000, 0b0111, 0b0010),   // (d3^d0,    d3,       d2^d1^d0, d1      )
+	mitccrh_slot_map(0b1011, 0b1001, 0b1101, 0b0111),   // (d3^d1^d0, d3^d0,    d3^d2^d0, d2^d1^d0)
+	mitccrh_slot_map(0b1100, 0b1011, 0b0011, 0b1101),   // (d3^d2,    d3^d1^d0, d1^d0,    d3^d2^d0)
+	mitccrh_slot_map(0b1110, 0b1010, 0b1001, 0b1000),   // (d3^d2^d1, d3^d1,    d3^d0,    d3      )
+	mitccrh_slot_map(0b0110, 0b1110, 0b1011, 0b1001),   // (d2^d1,    d3^d2^d1, d3^d1^d0, d3^d0   )
+};
+
+// Rank over GF(2) of the 4x4 matrix a ⊕ b (b = nullptr: of a).
+constexpr int mitccrh_rank4(const uint8_t *a, const uint8_t *b) {
+	int m[4] = {};
+	for (int r = 0; r < 4; ++r) m[r] = a[r] ^ (b ? b[r] : 0);
+	int rank = 0;
+	for (int bit = 0; bit < 4; ++bit) {
+		int piv = -1;
+		for (int i = rank; i < 4; ++i)
+			if ((m[i] >> bit) & 1) { piv = i; break; }
+		if (piv < 0) continue;
+		const int t = m[rank]; m[rank] = m[piv]; m[piv] = t;
+		for (int i = 0; i < 4; ++i)
+			if (i != rank && ((m[i] >> bit) & 1)) m[i] ^= m[rank];
+		++rank;
+	}
+	return rank;
+}
+// What the security argument needs of the slot maps: for every j ≠ j', c_j,
+// c_j ⊕ id and c_j ⊕ c_j' are bijections. Also checked: slot 0 is σ, and every
+// output word takes one to three input words (three byte shuffles suffice).
+constexpr bool mitccrh_slot_maps_ok() {
+	constexpr uint8_t id[4] = {1, 2, 4, 8};
+	constexpr uint8_t sigma_map[4] = {0b0100, 0b1000, 0b0101, 0b1010};
+	for (int r = 0; r < 4; ++r)
+		if (kMitccrhSlot[0].word[r] != sigma_map[r]) return false;
+	for (int j = 0; j < 8; ++j) {
+		if (mitccrh_rank4(kMitccrhSlot[j].word, nullptr) != 4) return false;
+		if (mitccrh_rank4(kMitccrhSlot[j].word, id) != 4) return false;
+		for (int k = j + 1; k < 8; ++k)
+			if (mitccrh_rank4(kMitccrhSlot[j].word, kMitccrhSlot[k].word) != 4) return false;
+		for (int r = 0; r < 4; ++r) {
+			const int terms = std::popcount((unsigned)kMitccrhSlot[j].word[r]);
+			if (terms < 1 || terms > 3) return false;
+		}
+	}
+	return true;
+}
+static_assert(mitccrh_slot_maps_ok(),
+              "MITCCRH: slot 0 must be sigma and every c_j, c_j + 1 and c_j + c_k (j != k) a bijection");
+
+// Byte-shuffle controls of the slot maps for a vector of N blocks (AesLane<N>).
+// A block's map is the XOR of three shuffles of the block: control t routes to
+// each output word the bytes of the t-th input word in its mask, or zeroes the
+// word (0x80) when the mask has fewer words. e[s][p] serves a vector whose first
+// block is in slot s, block j sitting one slot after block j - 1 when bit j - 1
+// of p is set.
+template <int N>
+struct alignas(16 * N) MitccrhSlotCtl { uint8_t ctl[3][16 * N]; };
+
+template <int N>
+struct MitccrhSlotCtlTable { MitccrhSlotCtl<N> e[8][1 << (N - 1)]; };
+
+template <int N>
+constexpr MitccrhSlotCtlTable<N> make_mitccrh_slot_ctl() {
+	MitccrhSlotCtlTable<N> t{};
+	for (int s = 0; s < 8; ++s)
+		for (int p = 0; p < (1 << (N - 1)); ++p) {
+			int slot = s;
+			for (int j = 0; j < N; ++j) {
+				if (j > 0 && ((p >> (j - 1)) & 1)) ++slot;
+				const MitccrhSlotMap &m = kMitccrhSlot[slot & 7];
+				for (int r = 0; r < 4; ++r) {
+					int term = 0;
+					for (int w = 0; w < 4; ++w) {
+						if (!((m.word[r] >> w) & 1)) continue;
+						for (int q = 0; q < 4; ++q)
+							t.e[s][p].ctl[term][16 * j + 4 * r + q] = (uint8_t)(4 * w + q);
+						++term;
+					}
+					for (; term < 3; ++term)
+						for (int q = 0; q < 4; ++q)
+							t.e[s][p].ctl[term][16 * j + 4 * r + q] = 0x80;
+				}
+			}
+		}
+	return t;
+}
+template <int N>
+inline constexpr MitccrhSlotCtlTable<N> kMitccrhSlotCtl = make_mitccrh_slot_ctl<N>();
+
+// The p of a vector of N blocks that starts at block b0 of a run of Span blocks
+// per gid.
+template <int N, int Span>
+constexpr int mitccrh_slot_steps(int b0) {
+	int p = 0;
+	for (int j = 1; j < N; ++j)
+		if ((b0 + j) / Span != (b0 + j - 1) / Span) p |= 1 << (j - 1);
+	return p;
+}
+
+// Davies-Meyer over the slot maps: dst = y ⊕ AES(y), y = c_slot(src). Block b of
+// the key's run lies in slot slot0 + b / Span (Span blocks per gid), and slot0,
+// the slot of the run's first gid, is the per-key aux value. The run's gids lie
+// in one bucket, so every slot is below 8. The map is three byte shuffles and a
+// three-way XOR in registers, and y stays live as the Davies-Meyer XOR-back
+// operand. The source is read with load_per_block: a run's blocks are usually
+// written one at a time just before the hash, and a load as wide as the tile
+// could not be forwarded from those stores. The cost falls on chained calls,
+// whose source was just written by full-width stores: there the per-block loads
+// add latency to the chain that a single wide load avoids.
+template <int Span>
+struct AesMemSlotMapTile {
+	template <class L, int n_tiles>
+	EMP_AES_TARGET_ATTR
+	static void apply(block *dst, const block *src, const AES_KEY *kk, int off, int slot0) {
+		aes_tiles_src<L, n_tiles>(
+			[src, off, slot0](int t) {
+				const int b0 = off + t * L::N;
+				const MitccrhSlotCtl<L::N> &c =
+					kMitccrhSlotCtl<L::N>.e[slot0 + b0 / Span][mitccrh_slot_steps<L::N, Span>(b0)];
+				const typename L::vec_t x = L::load_per_block(src + (size_t)t * L::N);
+				return L::xor3(L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[0]))),
+				               L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[1]))),
+				               L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[2]))));
+			},
+			[dst](int t, typename L::vec_t x, typename L::vec_t pt) {
+				L::store(dst + (size_t)t * L::N, L::xorv(x, pt));
+			}, kk);
+	}
+};
+
+}  // namespace detail
+
+// A stream of single-use tweaks. setS(S) starts it at gid 0. A hash<K, H> call
+// of K lanes takes the next run of K gids that starts at a multiple of
+// bit_ceil(K): lane k hashes its H blocks under gid g0 + k. The gids the
+// alignment passes over are never hashed, so for K a power of two the stream is
+// gapless, K gids per call. bit_ceil(K) must not exceed 2^ReuseShift, so every
+// call lies in one bucket and runs as one wide tile under one key; a caller that
+// needs more lanes per call than a bucket holds uses MITCCRHBulk.
 //
 // The stream only moves forward, so the keys it needs next are known in
 // advance: when a call enters a bucket that is not scheduled yet, the keys of
@@ -75,7 +240,8 @@ namespace emp {
 template<int ReuseShift = 3, int Ahead = 8>
 class MITCCRH {
 	static_assert(Ahead > 0, "MITCCRH: Ahead must be positive");
-	static_assert(ReuseShift >= 0 && ReuseShift < 32, "MITCCRH: ReuseShift out of range");
+	static_assert(ReuseShift >= 0 && ReuseShift <= 3,
+	              "MITCCRH: ReuseShift out of range (0 to 3: a bucket holds at most 8 gids, one per slot map)");
 
 	template<int K, int H>
 	static constexpr void validate_hash_shape() {
@@ -110,37 +276,37 @@ public:
 	// as the previous call's output hashed again in place, the per-block loads
 	// lengthen that chain and run slower than one wide load would.
 	//
-	// In-place: blks[k*H + h] = y ^ AES_{key}(y), y = sigma(blks[k*H + h]) ^ T(g0 + k).
-	// sigma and the tweak are fused into the AES tile source
-	// (AesMemXorSigmaTweakTile): the tweak vector is built in registers from
-	// one broadcast of T(g0) plus compile-time lane offsets, and y stays live
-	// in-register as the Davies-Meyer XOR-back operand.
-	template<int K, int H>
-	void hash_cir(block * blks) {
-		consume<detail::AesMemXorSigmaTweakTile<H>, K, H, true>(blks, blks);
-	}
-
-	// Out-of-place: out[i] = y ^ AES(y), y = sigma(in[i]) ^ T. out and in
-	// must not overlap. Same fused tile.
-	template<int K, int H>
-	void hash_cir(block * __restrict__ out, const block * __restrict__ in) {
-		consume<detail::AesMemXorSigmaTweakTile<H>, K, H, false>(out, in);
-	}
-
-	// No-sigma form: blks[i] = y ^ AES(y), y = blks[i] ^ T(gid of its lane).
+	// In-place: blks[k*H + h] = y ^ AES_{key}(y), y = c_j(blks[k*H + h]), where
+	// j = (g0 + k) mod 2^ReuseShift is the slot of lane k's gid. The slot map is
+	// fused into the AES tile source (AesMemSlotMapTile).
 	template<int K, int H>
 	void hash(block * blks) {
-		consume<detail::AesMemXorInputTweakTile<H>, K, H, true>(blks, blks);
+		consume<K, H, true>(blks, blks);
 	}
 
-	// Out-of-place: out[i] = y ^ AES(y), y = in[i] ^ T. out and in must not
-	// overlap. Feeds `in` straight through the fused tile.
+	// Out-of-place: out[i] = y ^ AES(y), y = c_j(in[i]). out and in must not
+	// overlap.
 	template<int K, int H>
 	void hash(block * __restrict__ out, const block * __restrict__ in) {
-		consume<detail::AesMemXorInputTweakTile<H>, K, H, false>(out, in);
+		consume<K, H, false>(out, in);
+	}
+
+	// The same function as hash: every slot map, σ included, makes the hash
+	// circular correlation robust.
+	template<int K, int H>
+	void hash_cir(block * blks) {
+		consume<K, H, true>(blks, blks);
+	}
+
+	// Out-of-place: out and in must not overlap.
+	template<int K, int H>
+	void hash_cir(block * __restrict__ out, const block * __restrict__ in) {
+		consume<K, H, false>(out, in);
 	}
 
 private:
+	static constexpr uint64_t kSlotMask = (uint64_t{1} << ReuseShift) - 1;
+
 	// Keys of buckets bucket0_ .. bucket0_ + Ahead - 1.
 	AES_KEY scheduled_key_[Ahead];
 	// Zero only so a fresh object is never indeterminate. An unseeded object is
@@ -153,11 +319,11 @@ private:
 
 	// Shared body of hash / hash_cir: take the next bit_ceil(K)-aligned run of K
 	// gids and hash its K*H blocks as one wide run under the run's bucket key;
-	// the tile derives lane k's tweak from T(g0) and the block index (Span = H).
-	// InPlace says dst and src are the same buffer, so the tile is handed one
-	// pointer and keeps the exact aliasing knowledge (loads hoisted above
-	// stores) of the in-place form; otherwise they must not overlap.
-	template<class Tile, int K, int H, bool InPlace>
+	// the tile finds lane k's slot from the slot of g0 and the block index
+	// (Span = H). InPlace says dst and src are the same buffer, so the tile is
+	// handed one pointer and keeps the exact aliasing knowledge (loads hoisted
+	// above stores) of the in-place form; otherwise they must not overlap.
+	template<int K, int H, bool InPlace>
 	void consume(block * dst, const block * src) {
 		validate_hash_shape<K, H>();
 		constexpr uint64_t align = std::bit_ceil((uint64_t)K);
@@ -172,9 +338,9 @@ private:
 			bucket0_ = bucket;
 		}
 		const block * const s = InPlace ? dst : src;
-		const block tb = makeBlock(g0, 0);
-		detail::ParaEnc_mem_tiles_impl<Tile, 1, K * H>(
-			dst, s, scheduled_key_ + (bucket - bucket0_), &tb);
+		const int slot0 = (int)(g0 & kSlotMask);
+		detail::ParaEnc_mem_tiles_impl<detail::AesMemSlotMapTile<H>, 1, K * H>(
+			dst, s, scheduled_key_ + (bucket - bucket0_), &slot0);
 	}
 };
 
@@ -201,7 +367,8 @@ class MITCCRHBulk {
 	}
 
 public:
-	static_assert(ReuseShift >= 0 && ReuseShift < 32, "MITCCRHBulk: ReuseShift out of range");
+	static_assert(ReuseShift >= 0 && ReuseShift <= 3,
+	              "MITCCRHBulk: ReuseShift out of range (0 to 3: a bucket holds at most 8 gids, one per slot map)");
 
 	// Install the parties' shared random start point S and restart the gid
 	// stream at 0.
@@ -216,7 +383,7 @@ public:
 	// Reposition the gid stream: schedule from `gid`, so the next hash's first
 	// lane hashes gid `gid`. A caller with a multi-dimensional tweak lays it
 	// out as gid gaps (e.g. gid = gate * stride, one lane per destination) and
-	// the class keeps every (S, gid) distinct, buckets and tweaks included.
+	// the class keeps every (S, gid) distinct, buckets and slots included.
 	void renew_ks(uint64_t gid) {
 		gid_ = gid;
 		renew_ks();
@@ -235,31 +402,33 @@ public:
 
 	// The entry points read their input as MITCCRH's do (one block at a time on
 	// VAES builds) and compute the same blocks:
-	// blks[k*H + h] = y ^ AES_{key(lane k)}(y), y = sigma(blks[k*H + h]) ^ T(gid of lane k)
-	// for hash_cir, and y = blks[k*H + h] ^ T(gid of lane k) for hash.
-	template<int K, int H>
-	void hash_cir(block * blks) {
-		consume<detail::AesMemXorSigmaTweakTile<H>, K, H, true>(blks, blks);
-	}
-
-	// Out-of-place: out and in must not overlap.
-	template<int K, int H>
-	void hash_cir(block * __restrict__ out, const block * __restrict__ in) {
-		consume<detail::AesMemXorSigmaTweakTile<H>, K, H, false>(out, in);
-	}
-
+	// blks[k*H + h] = y ^ AES_{key(lane k)}(y), y = c_j(blks[k*H + h]), j the slot
+	// of lane k's gid. hash and hash_cir are the same function.
 	template<int K, int H>
 	void hash(block * blks) {
-		consume<detail::AesMemXorInputTweakTile<H>, K, H, true>(blks, blks);
+		consume<K, H, true>(blks, blks);
 	}
 
 	// Out-of-place: out and in must not overlap.
 	template<int K, int H>
 	void hash(block * __restrict__ out, const block * __restrict__ in) {
-		consume<detail::AesMemXorInputTweakTile<H>, K, H, false>(out, in);
+		consume<K, H, false>(out, in);
+	}
+
+	template<int K, int H>
+	void hash_cir(block * blks) {
+		consume<K, H, true>(blks, blks);
+	}
+
+	// Out-of-place: out and in must not overlap.
+	template<int K, int H>
+	void hash_cir(block * __restrict__ out, const block * __restrict__ in) {
+		consume<K, H, false>(out, in);
 	}
 
 private:
+	static constexpr uint64_t kSlotMask = (uint64_t{1} << ReuseShift) - 1;
+
 	AES_KEY scheduled_key_[BatchSize];
 	block keys_[BatchSize];
 	int key_used_ = BatchSize;
@@ -271,7 +440,7 @@ private:
 	// Bucket the current schedule covers (ReuseShift > 0 only); ~0 = none.
 	uint64_t scheduled_bucket_ = ~0ull;
 	// gid hashed under scheduled_key_[0]: lane k of the current schedule hashes
-	// gid lane_gid0_ + k, and T(that gid) enters its cipher input.
+	// gid lane_gid0_ + k, and that gid's slot map applies to its blocks.
 	uint64_t lane_gid0_ = 0;
 
 	// Schedule BatchSize lanes starting at gid_.
@@ -310,15 +479,15 @@ private:
 	}
 
 	// Shared body of hash / hash_cir: consume the next K scheduled lanes, H
-	// blocks each, through the fused tweak tile. Lane k hashes gid g0 + k,
+	// blocks each, through the slot-map tile. Lane k hashes gid g0 + k,
 	// g0 = lane_gid0_ + key_used_. A uniform bucket runs all K*H blocks under
-	// key 0 as one wide run; its tile derives lane k's tweak from T(g0) and the
-	// block index (Span = H). A straddling schedule runs lane k under
-	// scheduled_key_[key_used_ + k] with T(g0 + k) as that key's base tweak.
+	// key 0 as one wide run; its tile finds lane k's slot from the slot of g0
+	// and the block index (Span = H). A straddling schedule runs lane k under
+	// scheduled_key_[key_used_ + k] with the slot of g0 + k as that key's slot.
 	// InPlace says dst and src are the same buffer, so the tile is handed one
 	// pointer and keeps the exact aliasing knowledge (loads hoisted above
 	// stores) of the in-place form; otherwise they must not overlap.
-	template<class Tile, int K, int H, bool InPlace>
+	template<int K, int H, bool InPlace>
 	void consume(block * dst, const block * src) {
 		validate_hash_shape<K, H>();
 		// Renew when the next K lanes do not fit. With one K per schedule this
@@ -331,16 +500,17 @@ private:
 		const uint64_t g0 = lane_gid0_ + (uint64_t)key_used_;
 		if constexpr (ReuseShift > 0) {
 			if (scheduled_bucket_ != ~0ull) {   // uniform batch: every key == key 0
-				const block tb = makeBlock(g0, 0);
-				detail::ParaEnc_mem_tiles_impl<Tile, 1, K * H>(dst, s, scheduled_key_, &tb);
+				const int slot0 = (int)(g0 & kSlotMask);
+				detail::ParaEnc_mem_tiles_impl<detail::AesMemSlotMapTile<H>, 1, K * H>(
+					dst, s, scheduled_key_, &slot0);
 				key_used_ += K;
 				return;
 			}
 		}
-		block tb[K];
-		for (int k = 0; k < K; ++k) tb[k] = makeBlock(g0 + (uint64_t)k, 0);
-		detail::ParaEnc_mem_tiles_impl<Tile, K, H>(
-			dst, s, scheduled_key_ + key_used_, static_cast<const block *>(tb));
+		int slot[K];
+		for (int k = 0; k < K; ++k) slot[k] = (int)((g0 + (uint64_t)k) & kSlotMask);
+		detail::ParaEnc_mem_tiles_impl<detail::AesMemSlotMapTile<H>, K, H>(
+			dst, s, scheduled_key_ + key_used_, static_cast<const int *>(slot));
 		key_used_ += K;
 	}
 };

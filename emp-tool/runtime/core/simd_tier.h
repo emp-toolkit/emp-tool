@@ -90,7 +90,8 @@
 #elif EMP_HAS_VAES256
   #define EMP_AES_TARGET_ATTR __attribute__((target("vaes,avx2,aes,sse2")))
 #elif defined(__x86_64__)
-  #define EMP_AES_TARGET_ATTR __attribute__((target("aes,sse2")))
+  // SSSE3 for AesLane<1>::shuffle_bytes (pshufb).
+  #define EMP_AES_TARGET_ATTR __attribute__((target("aes,sse2,ssse3")))
 #else
   #define EMP_AES_TARGET_ATTR
 #endif
@@ -175,17 +176,13 @@ struct AesLane<1> {
 		return _mm_xor_si128(_mm_shuffle_epi32(a, 78),
 		                     _mm_and_si128(a, makeBlock(0xFFFFFFFFFFFFFFFFull, 0x0ull)));
 	}
-	// 64-bit lane add and the per-lane tweak offsets of the tweaked memory
-	// tiles (aes.hpp): lane j, holding block b0 + j of a key's run, gets
-	// makeBlock((b0 + j) / Span, 0) — its lane index within the run, in the
-	// high qword where the tweak's gid lives — to add onto the broadcast base
-	// tweak. All arguments are compile-time in the unrolled tiles, so this
-	// folds to a constant.
+	// 64-bit lane add: aes.hpp's CTR kernel steps its counters with it.
 	EMP_AES_TARGET_ATTR static vec_t add64(vec_t a, vec_t b)          { return _mm_add_epi64(a, b); }
-	template<int Span>
-	EMP_AES_TARGET_ATTR static vec_t lane_offsets(int b0) {
-		return _mm_set_epi64x((int64_t)(b0 / Span), 0);
-	}
+	// Byte shuffle within each block: byte q of the result is byte ctl[q] of
+	// the same block of x when ctl[q] is 0..15, and zero when ctl[q] is 0x80
+	// (pshufb; tbl on aarch64). Control bytes take only those values.
+	EMP_AES_TARGET_ATTR static vec_t shuffle_bytes(vec_t x, vec_t ctl) { return _mm_shuffle_epi8(x, ctl); }
+	EMP_AES_TARGET_ATTR static vec_t xor3(vec_t a, vec_t b, vec_t c)  { return _mm_xor_si128(_mm_xor_si128(a, b), c); }
 };
 
 #if EMP_HAS_VAES256
@@ -237,10 +234,9 @@ struct AesLane<2> {
 		return _mm256_xor_si256(_mm256_shuffle_epi32(a, 78), _mm256_and_si256(a, m));
 	}
 	EMP_AES_TARGET_ATTR static vec_t add64(vec_t a, vec_t b)          { return _mm256_add_epi64(a, b); }
-	template<int Span>
-	EMP_AES_TARGET_ATTR static vec_t lane_offsets(int b0) {
-		return _mm256_set_epi64x((int64_t)((b0 + 1) / Span), 0, (int64_t)(b0 / Span), 0);
-	}
+	// As AesLane<1>; vpshufb shuffles each 128-bit lane on its own.
+	EMP_AES_TARGET_ATTR static vec_t shuffle_bytes(vec_t x, vec_t ctl) { return _mm256_shuffle_epi8(x, ctl); }
+	EMP_AES_TARGET_ATTR static vec_t xor3(vec_t a, vec_t b, vec_t c)  { return _mm256_xor_si256(_mm256_xor_si256(a, b), c); }
 };
 #endif
 
@@ -300,11 +296,20 @@ struct AesLane<4> {
 		                        _mm512_and_si512(a, m));
 	}
 	EMP_AES_TARGET_ATTR static vec_t add64(vec_t a, vec_t b)          { return _mm512_add_epi64(a, b); }
-	template<int Span>
-	EMP_AES_TARGET_ATTR static vec_t lane_offsets(int b0) {
-		return _mm512_set_epi64((int64_t)((b0 + 3) / Span), 0, (int64_t)((b0 + 2) / Span), 0,
-		                        (int64_t)((b0 + 1) / Span), 0, (int64_t)(b0 / Span), 0);
+	// As AesLane<1>. The zmm vpshufb needs AVX-512BW; without it, two ymm
+	// shuffles.
+	EMP_AES_TARGET_ATTR static vec_t shuffle_bytes(vec_t x, vec_t ctl) {
+#if EMP_HAS_AVX512BW
+		return _mm512_shuffle_epi8(x, ctl);
+#else
+		const __m256i lo = _mm256_shuffle_epi8(_mm512_castsi512_si256(x), _mm512_castsi512_si256(ctl));
+		const __m256i hi = _mm256_shuffle_epi8(_mm512_extracti64x4_epi64(x, 1),
+		                                       _mm512_extracti64x4_epi64(ctl, 1));
+		return _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
+#endif
 	}
+	// vpternlogq with truth table 0x96 is the three-way XOR.
+	EMP_AES_TARGET_ATTR static vec_t xor3(vec_t a, vec_t b, vec_t c)  { return _mm512_ternarylogic_epi64(a, b, c, 0x96); }
 };
 #endif
 
@@ -468,12 +473,12 @@ struct AesLane<1> {
 		return _mm_xor_si128(_mm_shuffle_epi32(a, 78),
 		                     _mm_and_si128(a, makeBlock(0xFFFFFFFFFFFFFFFFull, 0x0ull)));
 	}
-	// See the x86 AesLane<1>: lane tweak offsets for the tweaked memory tiles.
 	static vec_t add64(vec_t a, vec_t b)                               { return _mm_add_epi64(a, b); }
-	template<int Span>
-	static vec_t lane_offsets(int b0) {
-		return _mm_set_epi64x((int64_t)(b0 / Span), 0);
+	// See the x86 AesLane<1>. tbl zeroes the bytes whose index is 16 or more.
+	static vec_t shuffle_bytes(vec_t x, vec_t ctl) {
+		return vreinterpretq_m128i_u8(vqtbl1q_u8(vreinterpretq_u8_m128i(x), vreinterpretq_u8_m128i(ctl)));
 	}
+	static vec_t xor3(vec_t a, vec_t b, vec_t c)                       { return _mm_xor_si128(_mm_xor_si128(a, b), c); }
 };
 
 }  // namespace emp

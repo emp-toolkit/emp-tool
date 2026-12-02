@@ -12,7 +12,7 @@ namespace emp {
  * instance at once, and the bound degrades with their total number (the
  * multi-instance setting of Guo-Katz-Wang-Weng-Yu, ePrint 2019/1168). Give each
  * instance its own key, for example one derived from its session id. MITCCRH
- * goes further and keys every tweak.
+ * goes further and keys every bucket of a few tweaks.
  */
 class CCRH: public PRP { public:
 	explicit CCRH(const block& key): PRP(key) {
