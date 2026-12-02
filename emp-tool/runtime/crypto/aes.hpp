@@ -144,54 +144,6 @@ struct AesMemXorSigmaTile {
 	}
 };
 
-// Tweaked Davies-Meyer tiles for a key shared by several tweaks (MITCCRH's
-// gid buckets). Block b of the key's run hashes under the public tweak
-// tb[0] + makeBlock(b / Span, 0) — the key's base tweak plus the block's lane
-// index, added as 64-bit lanes — so y = src ⊕ tweak (XorInputTweak) or
-// y = σ(src) ⊕ tweak (XorSigmaTweak) and dst = y ⊕ AES(y). The tweak vector
-// is built in registers: one broadcast of tb[0] per key plus compile-time
-// lane offsets, one add and one XOR per tile. Span == numEncs (one tweak for
-// the whole run) folds the offsets to zero. `tb` is this key's base tweak, the
-// per-key aux value.
-// The source is read with load_per_block: a run's blocks are usually written
-// one at a time just before the hash, and a load as wide as the tile could not
-// be forwarded from those stores. The cost falls on chained calls, whose source
-// was just written by full-width stores: there the per-block loads add latency
-// to the chain that a single wide load avoids.
-template<int Span>
-struct AesMemXorInputTweakTile {
-	template<class L, int n_tiles>
-	EMP_AES_TARGET_ATTR
-	static void apply(block *dst, const block *src, const AES_KEY *kk, int off, block tb) {
-		const typename L::vec_t base = L::broadcast(tb);
-		aes_tiles_src<L, n_tiles>(
-			[src, base, off](int t) {
-				return L::xorv(L::load_per_block(src + (size_t)t * L::N),
-				               L::add64(base, L::template lane_offsets<Span>(off + t * L::N)));
-			},
-			[dst](int t, typename L::vec_t x, typename L::vec_t pt) {
-				L::store(dst + (size_t)t * L::N, L::xorv(x, pt));
-			}, kk);
-	}
-};
-
-template<int Span>
-struct AesMemXorSigmaTweakTile {
-	template<class L, int n_tiles>
-	EMP_AES_TARGET_ATTR
-	static void apply(block *dst, const block *src, const AES_KEY *kk, int off, block tb) {
-		const typename L::vec_t base = L::broadcast(tb);
-		aes_tiles_src<L, n_tiles>(
-			[src, base, off](int t) {
-				return L::xorv(L::sigma(L::load_per_block(src + (size_t)t * L::N)),
-				               L::add64(base, L::template lane_offsets<Span>(off + t * L::N)));
-			},
-			[dst](int t, typename L::vec_t x, typename L::vec_t pt) {
-				L::store(dst + (size_t)t * L::N, L::xorv(x, pt));
-			}, kk);
-	}
-};
-
 // Emit a MemTile op over n_tiles AesLane<4> tiles in groups of <= 4. Each
 // group lands on aes_tiles_src's VAES-512 interleaved path (gated n_tiles<=4)
 // instead of the serial fallback that a single n_tiles>4 call would take.
@@ -224,7 +176,8 @@ static inline void apply_grouped(block *dst, const block *src, const AES_KEY *kk
 //
 // Every tile call gets the block offset of its chunk within the key's run.
 // `aux...` are per-key arrays (one entry per key); entry k is forwarded by
-// value to MemTile::apply — the tweaked tiles take their base tweak this way.
+// value to MemTile::apply — MITCCRH's slot-map tile takes the slot of the
+// run's first gid this way.
 template<class MemTile, int numKeys, int numEncs, class... Aux>
 EMP_AES_TARGET_ATTR
 static inline void ParaEnc_mem_tiles_impl(block *dst, const block *src, const AES_KEY *keys, Aux... aux) {

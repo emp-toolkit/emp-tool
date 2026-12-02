@@ -8,12 +8,13 @@
 //   setS(s)                                  install S, restart the gid stream at 0
 //   hash<K, H>(blks)                         take the next bit_ceil(K)-aligned run of K
 //                                            gids, hash K*H blocks under its bucket key:
-//                                              y ^ AES_{S ^ (gid>>RS)}(y), y = x ^ T(gid)
-//   hash_cir<K, H>(blks)                     same with y = sigma(x) ^ T(gid)
+//                                              y ^ AES_{S ^ (gid>>RS)}(y), y = c_j(x)
+//   hash_cir<K, H>(blks)                     the same function
 //   MITCCRHBulk<BatchSize, ReuseShift>       the general form: start_point(), next_gid(),
 //                                            renew_ks(gid), runs that span buckets
-// T(gid) = makeBlock(gid, 0): the gid enters the cipher input, so gids that
-// share one bucket key (RS > 0) still hash the same block to distinct values.
+// j = gid mod 2^RS is the gid's slot in its bucket, and c_j multiplies the block
+// by one of eight GF(16) elements (c_0 = sigma), so the gids that share one bucket
+// key (RS > 0) hash the same block, and blocks a party chooses, to unrelated values.
 
 #include "emp-tool/emp-tool.h"
 
@@ -26,6 +27,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace emp;
@@ -37,8 +39,8 @@ static void example() {
 	cout << "=== example ===\n";
 
 	// (1) setS + hash<K, H>: feed K*H blocks; lane k hashes under the key of
-	// bucket gid_k >> ReuseShift, with T(gid_k) XORed into the cipher input
-	// and kept in the Davies-Meyer XOR-back.
+	// bucket gid_k >> ReuseShift, its blocks multiplied by the map of its slot
+	// gid_k mod 2^ReuseShift before the cipher and in the Davies-Meyer XOR-back.
 	const block S = makeBlock(0xdeadbeefULL, 0xcafebabeULL);
 	MITCCRH<> mit;
 	mit.setS(S);
@@ -51,8 +53,8 @@ static void example() {
 	cout << "  hash<8,1>(buf)[0]   = " << buf[0] << "\n";
 	cout << "  hash<8,1>(buf)[7]   = " << buf[7] << "\n";
 
-	// (2) hash_cir<K, H> applies sigma() first, then hash. Used in half-gates:
-	// a garbler hashes both labels of a half under one gid (H = 2), the
+	// (2) hash_cir<K, H> is the same function, the name half-gates uses: a
+	// garbler hashes both labels of a half under one gid (H = 2), the
 	// evaluator the one it holds (H = 1).
 	mit.setS(S);  // reset for a fresh transcript
 	block buf2[2] = {makeBlock(0, 0xAA), makeBlock(0, 0xBB)};
@@ -68,7 +70,7 @@ static void example() {
 
 	// (4) MITCCRHBulk::renew_ks(gid) repositions the gid stream, so a second
 	// tweak dimension can be laid out as gid gaps: here gate 5 uses gids 40..43,
-	// one lane per destination, each a distinct (S, gid) with its bucket and tweak.
+	// one lane per destination, each a distinct (S, gid) with its bucket key and slot.
 	MITCCRHBulk<8> bulk;
 	bulk.setS(S);
 	block buf4[4] = {makeBlock(0, 1), makeBlock(0, 2), makeBlock(0, 3), makeBlock(0, 4)};
@@ -80,15 +82,53 @@ static void example() {
 // ---------- correctness ----------
 //
 // Reference, one block at a time:
-//   ref(x, key, T) = y ^ AES_key(y),  y = (sigma(x) if cir else x) ^ T.
-// key = S ^ makeBlock(gid >> RS, 0) and T = makeBlock(gid, 0); RS = 0 is the
-// one-key-per-gid schedule, T still applied. The reference is independent in
-// the construction (key derivation, tweak placement, Davies-Meyer), not in the
-// cipher: AES_set_encrypt_key / AES_ecb_encrypt_blks are the library's own AES,
-// pinned to the FIPS-197 vector in test_aes.
+//   ref(x, key, j) = y ^ AES_key(y),  y = c_j(x),
+// key = S ^ makeBlock(gid >> RS, 0) and j = gid mod 2^RS; RS = 0 is the
+// one-key-per-gid schedule, every gid in slot 0. c_j is computed here from the
+// field, bit position by bit position, not from the header's word masks:
+// GF(4) = {0, 1, w, w^2} as two bits (a1 a0) = a1 w + a0 with w^2 = w + 1, and
+// GF(16) = GF(4)[s] / (s^2 + s + w^2) as (A, B) = A + B s. Bit b of the words
+// (d3, d2, d1, d0) of a block, d0 the low word, is A = d3[b] w + d1[b],
+// B = d2[b] w + d0[b]. The reference is independent in the construction (key
+// derivation, slot maps, Davies-Meyer), not in the cipher: AES_set_encrypt_key /
+// AES_ecb_encrypt_blks are the library's own AES, pinned to the FIPS-197 vector
+// in test_aes.
 
-static block ref_hash(block x, block key, block T, bool cir) {
-	block y = (cir ? sigma(x) : x) ^ T;
+static int gf4_mul(int a, int b) {
+	const int a1 = a >> 1, a0 = a & 1, b1 = b >> 1, b0 = b & 1;
+	const int hi = (a1 & b1) ^ (a1 & b0) ^ (a0 & b1);
+	const int lo = (a1 & b1) ^ (a0 & b0);
+	return (hi << 1) | lo;
+}
+struct Gf16 { int A, B; };   // A + B s
+static Gf16 gf16_mul(Gf16 x, Gf16 c) {
+	const int w2 = 3;
+	const int ac = gf4_mul(x.A, c.A), bd = gf4_mul(x.B, c.B);
+	return {ac ^ gf4_mul(bd, w2), gf4_mul(x.A, c.B) ^ gf4_mul(x.B, c.A) ^ bd};
+}
+// c_0 .. c_7 = w, w^2, s, s + 1, s + w, w s + 1, w s + w, w s + w^2.
+static const Gf16 kSlotElement[8] = {{2, 0}, {3, 0}, {0, 1}, {1, 1}, {2, 1}, {1, 2}, {2, 2}, {3, 2}};
+
+static block field_mul(block x, Gf16 c) {
+	uint32_t d[4], o[4] = {0, 0, 0, 0};
+	memcpy(d, &x, sizeof(d));
+	for (int b = 0; b < 32; ++b) {
+		const Gf16 e{(int)((((d[3] >> b) & 1) << 1) | ((d[1] >> b) & 1)),
+		             (int)((((d[2] >> b) & 1) << 1) | ((d[0] >> b) & 1))};
+		const Gf16 r = gf16_mul(e, c);
+		o[3] |= (uint32_t)((r.A >> 1) & 1) << b;
+		o[1] |= (uint32_t)(r.A & 1) << b;
+		o[2] |= (uint32_t)((r.B >> 1) & 1) << b;
+		o[0] |= (uint32_t)(r.B & 1) << b;
+	}
+	block y;
+	memcpy(&y, o, sizeof(o));
+	return y;
+}
+static block slot_map(block x, int j) { return field_mul(x, kSlotElement[j]); }
+
+static block ref_hash(block x, block key, int j) {
+	const block y = slot_map(x, j);
 	AES_KEY ak;
 	AES_set_encrypt_key(key, &ak);
 	block c = y;
@@ -96,7 +136,7 @@ static block ref_hash(block x, block key, block T, bool cir) {
 	return c ^ y;
 }
 static block gid_key(block S, uint64_t g, int rs) { return S ^ makeBlock(g >> rs, 0); }
-static block gid_tweak(uint64_t g) { return makeBlock(g, 0); }
+static int gid_slot(uint64_t g, int rs) { return (int)(g & ((uint64_t{1} << rs) - 1)); }
 static bool same(block a, block b) { return memcmp(&a, &b, sizeof(block)) == 0; }
 
 static_assert(std::is_same_v<MITCCRH<>, MITCCRH<3, 8>>,
@@ -106,6 +146,129 @@ static_assert(std::is_same_v<MITCCRHBulk<8>, MITCCRHBulk<8, 3>>,
 
 static void report(const string &what, bool ok) {
 	cout << left << setw(64) << what << (ok ? "OK" : "FAIL") << "\n";
+}
+
+// ---- the reference's field ----
+
+// The reference implements the field it claims, so that agreement with it says
+// the header's word masks are multiplications by c_0 .. c_7: c_0 is sigma,
+// w^3 = 1 and w^2 = c_1, s^2 = s + w^2, and s has order 15.
+static bool check_reference_field() {
+	bool ok = true;
+	block x;
+	for (int trial = 0; trial < 64; ++trial) {
+		PRG().random_block(&x, 1);
+		ok &= same(slot_map(x, 0), sigma(x));
+		ok &= same(slot_map(slot_map(x, 0), 0), slot_map(x, 1));
+		ok &= same(slot_map(slot_map(slot_map(x, 0), 0), 0), x);
+		ok &= same(slot_map(slot_map(x, 2), 2), slot_map(x, 2) ^ slot_map(x, 1));
+		block p = x;
+		for (int e = 1; e <= 15; ++e) {
+			p = slot_map(p, 2);
+			ok &= (e == 15) == same(p, x);
+		}
+	}
+	report("  [reference: c_0 = sigma, w^3 = 1, s^2 = s + w^2, s^15 = 1]", ok);
+	return ok;
+}
+
+// ReuseShift = 0 keys every gid, and every gid is in slot 0 with c_0 = sigma:
+// the hash of Guo-Katz-Wang-Weng-Yu, E_{S ^ i}(sigma(x)) ^ sigma(x), with
+// nothing added. Checked against sigma() itself, not the field reference.
+static bool check_reuse_shift_0_is_gkwwy() {
+	const block S = makeBlock(0x6b6bULL, 0x9e9eULL);
+	auto gkwwy = [&](block x, uint64_t g) {
+		const block y = sigma(x);
+		AES_KEY ak;
+		AES_set_encrypt_key(S ^ makeBlock(g, 0), &ak);
+		block c = y;
+		AES_ecb_encrypt_blks<1>(&c, &ak);
+		return c ^ y;
+	};
+	MITCCRH<0> stream;
+	MITCCRHBulk<8, 0> bulk;
+	stream.setS(S);
+	bulk.setS(S);
+	bool ok = true;
+	for (uint64_t g = 0; g < 40; ++g) {
+		block in[3], out[3];
+		PRG().random_block(in, 3);
+		stream.hash<1, 3>(out, in);
+		for (int h = 0; h < 3; ++h) ok &= same(out[h], gkwwy(in[h], g));
+	}
+	for (uint64_t g = 0; g < 40; g += 2) {
+		block in[4], out[4];
+		PRG().random_block(in, 4);
+		bulk.hash<2, 2>(out, in);
+		for (int k = 0; k < 2; ++k)
+			for (int h = 0; h < 2; ++h) ok &= same(out[k * 2 + h], gkwwy(in[k * 2 + h], g + (uint64_t)k));
+	}
+	report("  [ReuseShift 0 = E_{S^i}(sigma(x)) ^ sigma(x), both classes]", ok);
+	return ok;
+}
+
+// ---- the slot maps' byte-shuffle controls, on every host ----
+
+// One block's three controls applied as the shuffles do: each byte comes from
+// the block's own 16 bytes, or is zero when the control byte is 0x80.
+static block emulate_shuffles(block x, const uint8_t ctl[3][16]) {
+	uint8_t in[16], out[16] = {};
+	memcpy(in, &x, 16);
+	for (int t = 0; t < 3; ++t)
+		for (int q = 0; q < 16; ++q)
+			if (!(ctl[t][q] & 0x80)) out[q] ^= in[ctl[t][q] & 15];
+	block y;
+	memcpy(&y, out, 16);
+	return y;
+}
+
+// The one-block controls compute the slot maps (checked against the field), and
+// every control byte is 0..15 or 0x80, the only values shuffle_bytes accepts.
+static bool check_one_block_controls() {
+	bool ok = true;
+	for (int s = 0; s < 8; ++s) {
+		const auto &e = detail::kMitccrhSlotCtl<1>.e[s][0];
+		uint8_t ctl[3][16];
+		memcpy(ctl, e.ctl, sizeof(ctl));
+		for (int t = 0; t < 3; ++t)
+			for (int q = 0; q < 16; ++q) ok &= ctl[t][q] < 16 || ctl[t][q] == 0x80;
+		for (int trial = 0; trial < 32; ++trial) {
+			block x;
+			PRG().random_block(&x, 1);
+			ok &= same(emulate_shuffles(x, ctl), slot_map(x, s));
+		}
+	}
+	report("  [one-block shuffle controls = slot maps]", ok);
+	return ok;
+}
+
+// The 2- and 4-block tiers run only on x86 with VAES, so their tables and step
+// patterns are checked here on every host: for every run a tile can be given
+// (K lanes of Span blocks in one bucket, first slot slot0, any vector offset b0),
+// the controls a vector of N blocks loads must be, block by block, the one-block
+// controls of that block's slot slot0 + (b0 + j) / Span.
+template <int N, int Span>
+static bool wide_controls_match() {
+	bool ok = true;
+	for (int K = 1; K <= 8; ++K)
+		for (int slot0 = 0; slot0 + K <= 8; ++slot0)
+			for (int b0 = 0; b0 + N <= K * Span; b0 += N) {
+				const auto &e =
+					detail::kMitccrhSlotCtl<N>.e[slot0 + b0 / Span][detail::mitccrh_slot_steps<N, Span>(b0)];
+				for (int j = 0; j < N; ++j) {
+					const auto &one = detail::kMitccrhSlotCtl<1>.e[slot0 + (b0 + j) / Span][0];
+					for (int t = 0; t < 3; ++t)
+						ok &= memcmp(e.ctl[t] + 16 * j, one.ctl[t], 16) == 0;
+				}
+			}
+	return ok;
+}
+static bool check_wide_controls() {
+	bool ok = [&]<int... Span>(std::integer_sequence<int, Span...>) {
+		return ((wide_controls_match<2, Span + 1>() && wide_controls_match<4, Span + 1>()) && ...);
+	}(std::make_integer_sequence<int, 12>{});
+	report("  [2- and 4-block controls = per-block controls, Span 1..12]", ok);
+	return ok;
 }
 
 // ---- MITCCRH: the stream of single-use tweaks ----
@@ -142,7 +305,7 @@ static bool check_stream_against_reference(int calls) {
 		for (int k = 0; k < K; ++k)
 			for (int h = 0; h < H; ++h) {
 				const uint64_t g = g0 + (uint64_t)k;
-				ok &= same(out[k * H + h], ref_hash(in[k * H + h], gid_key(S, g, RS), gid_tweak(g), Cir));
+				ok &= same(out[k * H + h], ref_hash(in[k * H + h], gid_key(S, g, RS), gid_slot(g, RS)));
 			}
 	}
 	ostringstream os;
@@ -261,7 +424,7 @@ static bool check_stream_mixed_k() {
 		const uint64_t g0 = model.take(K);
 		for (int k = 0; k < K; ++k)
 			ok &= same(out[k], ref_hash(in[k], gid_key(S, g0 + (uint64_t)k, 3),
-			                            gid_tweak(g0 + (uint64_t)k), false));
+			                            gid_slot(g0 + (uint64_t)k, 3)));
 	};
 	for (int rep = 0; rep < 6; ++rep) {
 		run(std::integral_constant<int, 1>{});
@@ -274,11 +437,11 @@ static bool check_stream_mixed_k() {
 	return ok;
 }
 
-// The point of T(gid): under the default shift, gids 0..7 share one AES key.
-// Hashing the SAME block at each of them must give eight distinct values, each
-// equal to the reference at its gid. (A bucketed hash without the input tweak
-// returns one value eight times, which lets a half-gates evaluator XOR two
-// gates' rows down to 0 or Delta — see test_halfgate.cpp.)
+// Under the default shift, gids 0..7 share one AES key. Hashing the SAME block
+// at each of them must give eight distinct values, each equal to the reference
+// at its gid. (A bucketed hash without a slot term returns one value eight
+// times, which lets a half-gates evaluator XOR two gates' rows down to 0 or
+// Delta — see test_halfgate.cpp.)
 template <class Hash>
 static bool check_same_block_distinct_within_bucket(const char *name) {
 	const block S = makeBlock(0x2468ULL, 0x1357ULL);
@@ -294,7 +457,7 @@ static bool check_same_block_distinct_within_bucket(const char *name) {
 	}
 	bool ok = true;
 	for (int g = 0; g < 8; ++g) {
-		ok &= same(out[g], ref_hash(x, gid_key(S, (uint64_t)g, 3), gid_tweak((uint64_t)g), true));
+		ok &= same(out[g], ref_hash(x, gid_key(S, (uint64_t)g, 3), gid_slot((uint64_t)g, 3)));
 		for (int g2 = 0; g2 < g; ++g2) ok &= !same(out[g], out[g2]);
 	}
 	ostringstream os;
@@ -305,25 +468,63 @@ static bool check_same_block_distinct_within_bucket(const char *name) {
 
 // ---- properties both classes share ----
 
+// hash and hash_cir are one function.
 template <class Hash, int K, int H>
-static bool check_hash_cir(const char *name) {
+static bool check_hash_is_hash_cir(const char *name) {
 	const block S = makeBlock(0x1234ULL, 0x5678ULL);
 	Hash a, b;
 	a.setS(S); b.setS(S);
-
-	block in[K * H];
-	PRG().random_block(in, K * H);
-
-	block via_cir[K * H], via_manual[K * H];
-	memcpy(via_cir, in, sizeof(in));
-	a.template hash_cir<K, H>(via_cir);
-
-	for (int i = 0; i < K * H; ++i) via_manual[i] = sigma(in[i]);
-	b.template hash<K, H>(via_manual);
-
-	bool ok = memcmp(via_cir, via_manual, sizeof(in)) == 0;
+	bool ok = true;
+	for (int call = 0; call < 20; ++call) {
+		block in[K * H];
+		PRG().random_block(in, K * H);
+		block via_hash[K * H], via_cir[K * H];
+		memcpy(via_hash, in, sizeof(in));
+		memcpy(via_cir, in, sizeof(in));
+		a.template hash<K, H>(via_hash);
+		b.template hash_cir<K, H>(via_cir);
+		ok &= memcmp(via_hash, via_cir, sizeof(in)) == 0;
+	}
 	ostringstream os;
-	os << "  [" << name << " hash_cir<" << K << "," << H << "> = hash(sigma(.))]";
+	os << "  [" << name << " hash<" << K << "," << H << "> = hash_cir<" << K << "," << H << ">]";
+	report(os.str(), ok);
+	return ok;
+}
+
+// The reason for the slot maps. A party that chooses the hashed blocks controls
+// their differences, not their values: what is hashed is w ^ Delta with Delta
+// secret, so x below is random and d = w ^ w' is the chosen part. Under one
+// bucket key, x at gid i and x ^ d at gid i' != i must never hash alike, for any
+// fixed d. A public XOR offset in place of the slot maps fails here: with
+// y = sigma(x) ^ makeBlock(i, 0), the difference d = makeBlock(0, i ^ i')
+// collides at every x, and with y = x ^ makeBlock(i, 0) the difference
+// makeBlock(i ^ i', 0) does.
+template <class Hash>
+static bool check_chosen_differences(const char *name) {
+	const block S = makeBlock(0x0dd5ULL, 0xd1ffULL);
+	Hash mit;
+	mit.setS(S);
+	PRG prg;
+	bool ok = true;
+	int pairs = 0;
+	for (int i = 0; i < 8; ++i)
+		for (int i2 = 0; i2 < 8; ++i2) {
+			if (i == i2) continue;
+			block random_d;
+			prg.random_block(&random_d, 1);
+			const block ds[4] = {makeBlock(0, (uint64_t)(i ^ i2)), makeBlock((uint64_t)(i ^ i2), 0),
+			                     zero_block, random_d};
+			for (const block d : ds) {
+				block buf[8];
+				prg.random_block(buf, 8);
+				buf[i2] = buf[i] ^ d;
+				mit.template hash<8, 1>(buf);   // one call: gids 8c .. 8c + 7, one bucket
+				ok &= !same(buf[i], buf[i2]);
+				++pairs;
+			}
+		}
+	ostringstream os;
+	os << "  [" << name << " " << pairs << " chosen differences in a bucket: distinct]";
 	report(os.str(), ok);
 	return ok;
 }
@@ -367,10 +568,9 @@ static bool check_out_of_place(const char *name) {
 // reference. The gid stream is contiguous across both cases, so lane 0 of
 // the second call is gid0 + K.
 template <int K, int H, int B = 8, int RS = 3>
-static bool check_bulk_hash_against_reference() {
+static bool check_bulk_hash_against_reference(uint64_t gid0 = 7) {
 	static_assert(K <= B && B % K == 0, "MITCCRHBulk<B> requires K | B");
 	const block S = makeBlock(0xdeadbeefULL, 0xcafebabeULL);
-	const uint64_t gid0 = 7;
 
 	MITCCRHBulk<B, RS> mit;
 	mit.setS(S);
@@ -385,11 +585,12 @@ static bool check_bulk_hash_against_reference() {
 			for (int h = 0; h < H; ++h) {
 				const uint64_t g = gid0 + (uint64_t)(call * K + k);
 				ok &= same(out[k * H + h],
-				           ref_hash(in[k * H + h], gid_key(S, g, RS), gid_tweak(g), false));
+				           ref_hash(in[k * H + h], gid_key(S, g, RS), gid_slot(g, RS)));
 			}
 	}
 	ostringstream os;
-	os << "  [MITCCRHBulk<" << B << "," << RS << ">::hash<" << K << "," << H << "> = reference]";
+	os << "  [MITCCRHBulk<" << B << "," << RS << ">::hash<" << K << "," << H << "> = reference, gid "
+	   << gid0 << "]";
 	report(os.str(), ok);
 	return ok;
 }
@@ -397,7 +598,7 @@ static bool check_bulk_hash_against_reference() {
 // Default-shift bucketing across renewals: 8 consecutive hash<2,2> calls
 // advance gid 0..15 = bucket 0 then bucket 1 (two renewals; the second batch
 // goes through the single-bucket schedule-once path). Every block must equal
-// the bucket-keyed, gid-tweaked reference.
+// bucket-keyed reference with each gid's slot map.
 static bool check_bulk_bucket_sequence() {
 	const block S = makeBlock(0x7777ULL, 0x1111ULL);
 	MITCCRHBulk<8> mit;        // default ReuseShift = 3
@@ -413,15 +614,36 @@ static bool check_bulk_bucket_sequence() {
 			const uint64_t g = (uint64_t)(2 * call + k);
 			for (int j = 0; j < 2; ++j)
 				ok &= same(out[k * 2 + j],
-				           ref_hash(in[k * 2 + j], gid_key(S, g, 3), gid_tweak(g), false));
+				           ref_hash(in[k * 2 + j], gid_key(S, g, 3), gid_slot(g, 3)));
 		}
 	}
 	report("  [MITCCRHBulk default-shift buckets across renewals]", ok);
 	return ok;
 }
 
+// A bucket wider than the schedule: MITCCRHBulk<2, 3> renews every two gids
+// and schedules a bucket's key only on entering the bucket, so three of every
+// four renewals reuse the cached schedule. Every block against the reference.
+static bool check_bulk_bucket_cache() {
+	const block S = makeBlock(0x4242ULL, 0x2424ULL);
+	MITCCRHBulk<2, 3> mit;
+	mit.setS(S);
+	bool ok = true;
+	for (int call = 0; call < 12; ++call) {
+		block in[2], out[2];
+		PRG().random_block(in, 2);
+		mit.hash<2, 1>(out, in);
+		for (int k = 0; k < 2; ++k) {
+			const uint64_t g = (uint64_t)(2 * call + k);
+			ok &= same(out[k], ref_hash(in[k], gid_key(S, g, 3), gid_slot(g, 3)));
+		}
+	}
+	report("  [MITCCRHBulk<2,3> cached bucket schedule across renewals]", ok);
+	return ok;
+}
+
 // renew_ks(gid) repositions the stream: afterwards lane k of the next hash is
-// gid + k, bucket key and tweak included — the hook for laying a second tweak
+// gid + k, bucket key and slot included — the hook for laying a second tweak
 // dimension out as gid gaps. Checked at a bucket-aligned gid (uniform batch)
 // and at an unaligned one (the batch straddles two buckets).
 static bool check_bulk_renew_ks_repositions() {
@@ -435,7 +657,7 @@ static bool check_bulk_renew_ks_repositions() {
 		mit.renew_ks(g);
 		mit.hash_cir<4, 1>(out, in);
 		for (int k = 0; k < 4; ++k)
-			ok &= same(out[k], ref_hash(in[k], gid_key(S, g + k, 3), gid_tweak(g + k), true));
+			ok &= same(out[k], ref_hash(in[k], gid_key(S, g + k, 3), gid_slot(g + k, 3)));
 	}
 	report("  [MITCCRHBulk renew_ks(gid) repositions the lanes]", ok);
 	return ok;
@@ -519,7 +741,7 @@ static bool check_bulk_mixed_k() {
 	auto check = [&](const block* in, const block* out, int K, uint64_t g) {
 		for (int k = 0; k < K; ++k)
 			ok &= same(out[k], ref_hash(in[k], gid_key(S, g + (uint64_t)k, RS),
-			                             gid_tweak(g + (uint64_t)k), false));
+			                             gid_slot(g + (uint64_t)k, RS)));
 	};
 	block in[2], out[2];
 	PRG().random_block(in, 2);
@@ -538,8 +760,14 @@ static bool check_bulk_mixed_k() {
 }
 
 static bool run_correctness() {
-	cout << "=== correctness: MITCCRH (stream) ===\n";
+	cout << "=== correctness: the reference ===\n";
 	bool ok = true;
+	ok &= check_reference_field();
+	ok &= check_reuse_shift_0_is_gkwwy();
+	ok &= check_one_block_controls();
+	ok &= check_wide_controls();
+
+	cout << "=== correctness: MITCCRH (stream) ===\n";
 	ok &= check_stream_against_reference<1, 1, 3, 8, false>(40);
 	ok &= check_stream_against_reference<1, 4, 3, 3, true>(40);
 	ok &= check_stream_against_reference<2, 1, 3, 1, true>(40);    // half-gate evaluator; one key per batch
@@ -547,13 +775,22 @@ static bool run_correctness() {
 	ok &= check_stream_against_reference<4, 1, 3, 3, false>(40);
 	ok &= check_stream_against_reference<8, 1, 3, 8, false>(40);   // COT receiver
 	ok &= check_stream_against_reference<8, 2, 3, 2, false>(40);   // COT sender
-	ok &= check_stream_against_reference<8, 4, 5, 8, true>(40);    // bucket wider than a call
+	ok &= check_stream_against_reference<4, 3, 3, 8, true>(40);    // bucket wider than a call; odd span
+	ok &= check_stream_against_reference<2, 5, 3, 8, false>(40);   // span 5: vectors cross slots
 	ok &= check_stream_against_reference<3, 1, 2, 3, true>(40);    // K not a power of two
 	ok &= check_stream_against_reference<6, 2, 3, 8, true>(40);    // 6 lanes in an aligned run of 8
 	ok &= check_stream_against_reference<6, 1, 3, 1, true>(40);
-	ok &= check_stream_against_reference<14, 2, 4, 4, true>(30);
+	ok &= check_stream_against_reference<7, 2, 3, 4, true>(30);    // 7 lanes in an aligned run of 8
+	ok &= check_stream_against_reference<2, 2, 1, 8, true>(40);    // ReuseShift 1: buckets of 2
+	ok &= check_stream_against_reference<4, 1, 2, 2, false>(40);   // ReuseShift 2: buckets of 4
 	ok &= check_stream_against_reference<1, 2, 0, 5, true>(40);    // ReuseShift 0: a key per gid
 	ok &= check_stream_against_reference<1, 6, 3, 8, true>(40);    // many blocks per tweak
+	// Runs of 20 or more blocks under one key: on VAES-512 the wide tiles are
+	// issued in groups of four (apply_grouped), each group at its own offset.
+	ok &= check_stream_against_reference<8, 3, 3, 8, true>(30);    // 24 blocks
+	ok &= check_stream_against_reference<8, 4, 3, 2, false>(30);   // 32 blocks
+	ok &= check_stream_against_reference<4, 5, 3, 8, true>(30);    // 20 blocks, slot0 0 or 4
+	ok &= check_stream_against_reference<2, 10, 3, 8, false>(30);  // 20 blocks, slot0 0, 2, 4 or 6
 	ok &= check_stream_ahead_invariance<2, 2>();
 	ok &= check_stream_ahead_invariance<6, 1>();
 	ok &= check_stream_matches_bulk<1, 1>();
@@ -564,9 +801,10 @@ static bool run_correctness() {
 	ok &= check_stream_next_gid();
 	ok &= check_stream_mixed_k();
 	ok &= check_same_block_distinct_within_bucket<MITCCRH<>>("MITCCRH");
-	ok &= check_hash_cir<MITCCRH<>, 2, 1>("MITCCRH");
-	ok &= check_hash_cir<MITCCRH<>, 2, 2>("MITCCRH");
-	ok &= check_hash_cir<MITCCRH<>, 8, 1>("MITCCRH");
+	ok &= check_chosen_differences<MITCCRH<>>("MITCCRH");
+	ok &= check_hash_is_hash_cir<MITCCRH<>, 2, 1>("MITCCRH");
+	ok &= check_hash_is_hash_cir<MITCCRH<>, 2, 2>("MITCCRH");
+	ok &= check_hash_is_hash_cir<MITCCRH<>, 8, 1>("MITCCRH");
 	ok &= check_out_of_place<MITCCRH<>, 1, 1, false>("MITCCRH");
 	ok &= check_out_of_place<MITCCRH<>, 8, 4, false>("MITCCRH");
 	ok &= check_out_of_place<MITCCRH<>, 2, 1, true>("MITCCRH");
@@ -584,18 +822,22 @@ static bool run_correctness() {
 	ok &= check_bulk_hash_against_reference<8, 4>();
 	ok &= check_bulk_hash_against_reference<2, 2, 8, 0>();   // one-key-per-gid schedule
 	ok &= check_bulk_hash_against_reference<8, 2, 8, 0>();
-	ok &= check_bulk_hash_against_reference<2, 2, 8, 5>();   // bucket wider than the batch
-	ok &= check_bulk_hash_against_reference<8, 2, 8, 5>();   // second renewal reuses the cached bucket schedule
+	ok &= check_bulk_hash_against_reference<2, 2, 4, 3>();   // bucket wider than the batch
+	ok &= check_bulk_hash_against_reference<4, 2, 4, 3>();
 	ok &= check_bulk_hash_against_reference<1, 3, 8, 3>();   // odd lane span
-	ok &= check_bulk_hash_against_reference<4, 6, 4, 2>();   // B = 4; 24-block runs (grouped wide tiles on VAES-512)
+	ok &= check_bulk_hash_against_reference<4, 6, 4, 2>();   // B = 4, RS = 2: from gid 7 every schedule straddles
+	ok &= check_bulk_hash_against_reference<8, 4>(0);        // aligned: one key, 32-block runs
+	ok &= check_bulk_hash_against_reference<4, 6, 4, 3>(0);  // 24-block runs, slot0 0 then 4 (cached bucket)
 	ok &= check_bulk_hash_against_reference<1, 4, 1, 3>();   // B = 1 (one lane per schedule)
 	ok &= check_bulk_hash_against_reference<16, 1, 16, 3>(); // B = 16: every batch straddles two buckets
 	ok &= check_bulk_bucket_sequence();
+	ok &= check_bulk_bucket_cache();
 	ok &= check_bulk_renew_ks_repositions();
 	ok &= check_same_block_distinct_within_bucket<MITCCRHBulk<8>>("MITCCRHBulk");
-	ok &= check_hash_cir<MITCCRHBulk<8>, 2, 1>("MITCCRHBulk");
-	ok &= check_hash_cir<MITCCRHBulk<8>, 2, 2>("MITCCRHBulk");
-	ok &= check_hash_cir<MITCCRHBulk<8>, 8, 1>("MITCCRHBulk");
+	ok &= check_chosen_differences<MITCCRHBulk<8>>("MITCCRHBulk");
+	ok &= check_hash_is_hash_cir<MITCCRHBulk<8>, 2, 1>("MITCCRHBulk");
+	ok &= check_hash_is_hash_cir<MITCCRHBulk<8>, 2, 2>("MITCCRHBulk");
+	ok &= check_hash_is_hash_cir<MITCCRHBulk<8>, 8, 1>("MITCCRHBulk");
 	ok &= check_bulk_out_of_place_unaligned<1, 1, false>();
 	ok &= check_bulk_out_of_place_unaligned<8, 4, false>();
 	ok &= check_bulk_out_of_place_unaligned<2, 1, true>();

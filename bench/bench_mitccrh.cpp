@@ -1,6 +1,6 @@
 // crypto/mitccrh.h — Multi-Instance Tweakable CCRH (Guo–Katz–Wang–Weng–Yu,
 // eprint 2019/1168). A bucketed-key Davies-Meyer AES hash used by half-gates
-// garbling. Throughput benchmark.
+// garbling and OT extension. Throughput benchmark.
 //
 // What's in mitccrh.h:
 //   MITCCRH<ReuseShift, Ahead>               a stream of single-use tweaks; start_point(),
@@ -8,8 +8,9 @@
 //   setS(s)                                  install S, restart the gid stream at 0
 //   hash<K, H>(blks)                         take the next bit_ceil(K)-aligned run of K
 //                                            gids, hash K*H blocks under its bucket key:
-//                                              y ^ AES_{S ^ (gid>>RS)}(y), y = x ^ T(gid)
-//   hash_cir<K, H>(blks)                     same with y = sigma(x) ^ T(gid)
+//                                              y ^ AES_{S ^ (gid>>RS)}(y), y = c_j(x),
+//                                            c_j the map of the gid's slot j = gid mod 2^RS
+//   hash_cir<K, H>(blks)                     the same function
 //   MITCCRHBulk<BatchSize, ReuseShift>       the general form: start_point(), next_gid(),
 //                                            renew_ks(gid), runs that span buckets
 
@@ -148,7 +149,7 @@ static void bench(double sec) {
 	print_vec("stream hash<8,8>", bench_hash<Stream, 8, 8>(sec), 64);
 	print_vec("bulk   hash<8,8>", bench_hash<Bulk, 8, 8>(sec), 64);
 
-	cout << "\n=== hash_cir<K, H>  (sigma + hash) ===\n";
+	cout << "\n=== hash_cir<K, H>  (the same function as hash) ===\n";
 	print_vec("stream hash_cir<2,1>", bench_hash_cir<Stream, 2, 1>(sec), 2);
 	print_vec("bulk   hash_cir<2,1>", bench_hash_cir<Bulk, 2, 1>(sec), 2);
 	print_vec("stream hash_cir<2,2>", bench_hash_cir<Stream, 2, 2>(sec), 4);
@@ -168,7 +169,7 @@ static void bench(double sec) {
 	print_vec("stream hash<8,1> gathered", bench_gathered<Stream, 8, 1, false>(sec), 8);
 	print_vec("bulk   hash<8,1> gathered", bench_gathered<Bulk, 8, 1, false>(sec), 8);
 
-	cout << "\n=== MITCCRHBulk<8, 0>  (one key per gid, no tweak reuse) ===\n";
+	cout << "\n=== MITCCRHBulk<8, 0>  (one key per gid, every gid in slot 0) ===\n";
 	print_vec("hash<2,4>  shift0", bench_hash<MITCCRHBulk<8, 0>, 2, 4>(sec), 8);
 	print_vec("hash<8,2>  shift0", bench_hash<MITCCRHBulk<8, 0>, 8, 2>(sec), 16);
 	print_vec("hash_cir<2,2> shift0", bench_hash_cir<MITCCRHBulk<8, 0>, 2, 2>(sec), 4);
