@@ -59,6 +59,14 @@ namespace emp {
  * the transcript. ReuseShift is 0 to 3: a bucket holds at most 8 gids, one per
  * slot map.
  *
+ * A party that holds both x and x ⊕ Δ for a secret offset Δ, as a half-gate
+ * garbler holds both labels of a wire and an OT sender both strings of a
+ * correlated OT, hashes the two under one gid with hash_pair. The slot maps are
+ * linear, so c_j(x ⊕ Δ) = c_j(x) ⊕ c_j(Δ): set_delta(Δ) computes c_j(Δ) for
+ * every slot once, and where hash_pair's lanes fill whole vectors the map of
+ * x ⊕ Δ costs one XOR. hash_pair returns the values hash returns on the two
+ * blocks.
+ *
  * Two classes implement the hash. MITCCRH is a stream of single-use tweaks, the
  * way garbling and OT extension hash: gids are taken in order, each by exactly
  * one lane, and every hash runs under one key. MITCCRHBulk is the general form
@@ -187,6 +195,16 @@ constexpr int mitccrh_slot_steps(int b0) {
 	return p;
 }
 
+// The slot maps of the blocks of x, under the controls c: three byte shuffles of
+// x and a three-way XOR, in registers.
+template <class L>
+EMP_AES_TARGET_ATTR inline typename L::vec_t mitccrh_slot_apply(typename L::vec_t x,
+                                                                const MitccrhSlotCtl<L::N> &c) {
+	return L::xor3(L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[0]))),
+	               L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[1]))),
+	               L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[2]))));
+}
+
 // Davies-Meyer over the slot maps: dst = y ⊕ AES(y), y = c_slot(src). Block b of
 // the key's run lies in slot slot0 + b / Span (Span blocks per gid), and slot0,
 // the slot of the run's first gid, is the per-key aux value. The run's gids lie
@@ -205,18 +223,91 @@ struct AesMemSlotMapTile {
 		aes_tiles_src<L, n_tiles>(
 			[src, off, slot0](int t) {
 				const int b0 = off + t * L::N;
-				const MitccrhSlotCtl<L::N> &c =
-					kMitccrhSlotCtl<L::N>.e[slot0 + b0 / Span][mitccrh_slot_steps<L::N, Span>(b0)];
-				const typename L::vec_t x = L::load_per_block(src + (size_t)t * L::N);
-				return L::xor3(L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[0]))),
-				               L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[1]))),
-				               L::shuffle_bytes(x, L::load(reinterpret_cast<const block *>(c.ctl[2]))));
+				return mitccrh_slot_apply<L>(
+					L::load_per_block(src + (size_t)t * L::N),
+					kMitccrhSlotCtl<L::N>.e[slot0 + b0 / Span][mitccrh_slot_steps<L::N, Span>(b0)]);
 			},
 			[dst](int t, typename L::vec_t x, typename L::vec_t pt) {
 				L::store(dst + (size_t)t * L::N, L::xorv(x, pt));
 			}, kk);
 	}
 };
+
+// Δ for hash_pair, and c_j(Δ) for every slot j. A vector of lanes in
+// consecutive slots loads its c_j(Δ) with one load, never split across cache
+// lines.
+struct MitccrhDelta {
+	alignas(64) block slot[8] = {};
+	block delta = zero_block;
+	bool set = false;
+
+	EMP_AES_TARGET_ATTR void assign(block d) {
+		for (int j = 0; j < 8; ++j)
+			slot[j] = mitccrh_slot_apply<AesLane<1>>(d, kMitccrhSlotCtl<1>.e[j][0]);
+		delta = d;
+		set = true;
+	}
+};
+
+// hash_pair over V vectors of L::N lanes under one key, lane k in slot
+// slot0 + k: h0[k] = y ⊕ AES(y) for y = c(x[k]), and h1[k] the same for
+// y ⊕ c(Δ), the map of x[k] ⊕ Δ, read from slot_delta. One vector at a time,
+// its two cipher inputs together; the core overlaps consecutive vectors. All
+// vectors' rounds written together would hold every state at once, which spills
+// on the 16-register tiers. A vector's x is loaded before its h0 is stored, so
+// h0 may be x.
+template <class L, int V>
+EMP_AES_TARGET_ATTR inline void mitccrh_pair_tiles(block *h0, block *h1, const block *x,
+                                                   const AES_KEY *kk, int slot0,
+                                                   const block *slot_delta) {
+	using vec = typename L::vec_t;
+	constexpr int kEverySlot = (1 << (L::N - 1)) - 1;   // block j one slot after block j - 1
+	vec rk[11];
+	for (int r = 0; r < 11; ++r) rk[r] = L::broadcast(kk->rd_key[r]);
+#pragma GCC unroll 16
+	for (int v = 0; v < V; ++v) {
+		const int b0 = v * L::N;
+		const vec y0 = mitccrh_slot_apply<L>(L::load_per_block(x + b0),
+		                                     kMitccrhSlotCtl<L::N>.e[slot0 + b0][kEverySlot]);
+		const vec y1 = L::xorv(y0, L::load(slot_delta + slot0 + b0));
+		vec e[2] = {y0, y1};
+		L::template encrypt_n<2>(e, rk);
+		L::store(h0 + b0, L::xorv(e[0], y0));
+		L::store(h1 + b0, L::xorv(e[1], y1));
+	}
+}
+
+// hash_pair's body for a run of K lanes under one key, its first lane in slot
+// slot0. When the K lanes fill whole vectors of the widest tier, each lane's map
+// runs once and x ⊕ Δ takes one XOR (mitccrh_pair_tiles). When they do not, as
+// two lanes on VAES-512, the 2K blocks x[k] and x[k] ⊕ Δ fill the vectors in
+// their place, and they are hashed as hash<K, 2> hashes them: the map saves
+// nothing there, since one vector holds them all.
+template <int K>
+EMP_AES_TARGET_ATTR inline void mitccrh_pair(block *h0, block *h1, const block *x, const AES_KEY *kk,
+                                             int slot0, const MitccrhDelta &d) {
+#if EMP_HAS_VAES512
+	constexpr int kWidest = 4;
+#elif EMP_HAS_VAES256
+	constexpr int kWidest = 2;
+#else
+	constexpr int kWidest = 1;
+#endif
+	if constexpr (K % kWidest == 0) {
+		mitccrh_pair_tiles<AesLane<kWidest>, K / kWidest>(h0, h1, x, kk, slot0, d.slot);
+	} else {
+		block pads[2 * K];
+		for (int k = 0; k < K; ++k) {
+			pads[2 * k] = x[k];
+			pads[2 * k + 1] = x[k] ^ d.delta;
+		}
+		ParaEnc_mem_tiles_impl<AesMemSlotMapTile<2>, 1, 2 * K>(pads, pads, kk, &slot0);
+		for (int k = 0; k < K; ++k) {
+			h0[k] = pads[2 * k];
+			h1[k] = pads[2 * k + 1];
+		}
+	}
+}
 
 }  // namespace detail
 
@@ -269,8 +360,8 @@ public:
 	// hashes one power-of-two K, it is the number of gids hashed since setS().
 	uint64_t next_gid() const { return gid_; }
 
-	// On VAES builds all four entry points below read their input one block
-	// at a time (AesLane::load_per_block). That suits input the caller has just
+	// On VAES builds every entry point below reads its input one block at a
+	// time (AesLane::load_per_block). That suits input the caller has just
 	// written block by block, as half-gate garbling does. It does not suit
 	// chained calls: when the input was just written by full-width stores, such
 	// as the previous call's output hashed again in place, the per-block loads
@@ -304,9 +395,35 @@ public:
 		consume<K, H, false>(out, in);
 	}
 
+	// Install Δ, the offset hash_pair hashes its input with; setS keeps it.
+	void set_delta(block delta) { delta_.assign(delta); }
+
+	// The Δ that set_delta installed.
+	block delta() const {
+		expecting(delta_.set, "MITCCRH: set_delta() was never called");
+		return delta_.delta;
+	}
+
+	// The pair a half-gate garbler or an OT sender hashes, x and x ^ Δ, under
+	// one gid: lane k (k < K) takes the gid hash<K, 2> would give it, and
+	//   h0[k] = H(x[k]),   h1[k] = H(x[k] ^ Δ),
+	// the two blocks hash<K, 2> returns for the lane {x[k], x[k] ^ Δ}. Where
+	// the K lanes fill whole vectors, the map of x[k] ^ Δ is c_j(x[k]) ^ c_j(Δ),
+	// one XOR. x[k] is read before h0[k] is written, so h0 may be x; otherwise
+	// x, h0 and h1 must not overlap.
+	template<int K>
+	void hash_pair(block * h0, block * h1, const block * x) {
+		validate_hash_shape<K, 2>();
+		expecting(delta_.set, "MITCCRH: set_delta() was never called");
+		const uint64_t g0 = take_run<K>();
+		detail::mitccrh_pair<K>(h0, h1, x, bucket_key(g0), (int)(g0 & kSlotMask), delta_);
+	}
+
 private:
 	static constexpr uint64_t kSlotMask = (uint64_t{1} << ReuseShift) - 1;
 
+	// Δ and c_j(Δ), for hash_pair.
+	detail::MitccrhDelta delta_;
 	// Keys of buckets bucket0_ .. bucket0_ + Ahead - 1.
 	AES_KEY scheduled_key_[Ahead];
 	// Zero only so a fresh object is never indeterminate. An unseeded object is
@@ -317,15 +434,10 @@ private:
 	// First bucket scheduled_key_ covers; ~0 = none.
 	uint64_t bucket0_ = ~0ull;
 
-	// Shared body of hash / hash_cir: take the next bit_ceil(K)-aligned run of K
-	// gids and hash its K*H blocks as one wide run under the run's bucket key;
-	// the tile finds lane k's slot from the slot of g0 and the block index
-	// (Span = H). InPlace says dst and src are the same buffer, so the tile is
-	// handed one pointer and keeps the exact aliasing knowledge (loads hoisted
-	// above stores) of the in-place form; otherwise they must not overlap.
-	template<int K, int H, bool InPlace>
-	void consume(block * dst, const block * src) {
-		validate_hash_shape<K, H>();
+	// Take the next bit_ceil(K)-aligned run of K gids, scheduling its bucket's
+	// key if it is not scheduled yet, and return the run's first gid.
+	template<int K>
+	uint64_t take_run() {
 		constexpr uint64_t align = std::bit_ceil((uint64_t)K);
 		const uint64_t g0 = (gid_ + align - 1) & ~(align - 1);
 		gid_ = g0 + K;
@@ -337,10 +449,28 @@ private:
 			AES_opt_key_schedule<Ahead>(keys, scheduled_key_);
 			bucket0_ = bucket;
 		}
+		return g0;
+	}
+
+	// The scheduled key of gid g's bucket, for a g that take_run returned.
+	const AES_KEY *bucket_key(uint64_t g) const {
+		return scheduled_key_ + ((g >> ReuseShift) - bucket0_);
+	}
+
+	// Shared body of hash / hash_cir: hash the K*H blocks of the next run of K
+	// gids as one wide run under the run's bucket key; the tile finds lane k's
+	// slot from the slot of g0 and the block index (Span = H). InPlace says dst
+	// and src are the same buffer, so the tile is handed one pointer and keeps
+	// the exact aliasing knowledge (loads hoisted above stores) of the in-place
+	// form; otherwise they must not overlap.
+	template<int K, int H, bool InPlace>
+	void consume(block * dst, const block * src) {
+		validate_hash_shape<K, H>();
+		const uint64_t g0 = take_run<K>();
 		const block * const s = InPlace ? dst : src;
 		const int slot0 = (int)(g0 & kSlotMask);
 		detail::ParaEnc_mem_tiles_impl<detail::AesMemSlotMapTile<H>, 1, K * H>(
-			dst, s, scheduled_key_ + (bucket - bucket0_), &slot0);
+			dst, s, bucket_key(g0), &slot0);
 	}
 };
 
@@ -426,9 +556,42 @@ public:
 		consume<K, H, false>(out, in);
 	}
 
+	// As MITCCRH's: set_delta installs Δ (setS and renew_ks keep it), and
+	// hash_pair<K>(h0, h1, x) gives h0[k] = H(x[k]) and h1[k] = H(x[k] ^ Δ) at the
+	// K lanes hash<K, 2> would take. h0 may be x; otherwise x, h0 and h1 must not
+	// overlap.
+	void set_delta(block delta) { delta_.assign(delta); }
+
+	block delta() const {
+		expecting(delta_.set, "MITCCRHBulk: set_delta() was never called");
+		return delta_.delta;
+	}
+
+	template<int K>
+	void hash_pair(block * h0, block * h1, const block * x) {
+		validate_hash_shape<K, 2>();
+		expecting(delta_.set, "MITCCRHBulk: set_delta() was never called");
+		const uint64_t g0 = take_lanes<K>();
+		if constexpr (ReuseShift > 0) {
+			if (scheduled_bucket_ != ~0ull) {   // uniform batch: every key == key 0
+				detail::mitccrh_pair<K>(h0, h1, x, scheduled_key_, (int)(g0 & kSlotMask), delta_);
+				key_used_ += K;
+				return;
+			}
+		}
+		// A straddling schedule: lane k under its own key. Lane k reads x[k]
+		// before it writes h0[k], so h0 may be x.
+		for (int k = 0; k < K; ++k)
+			detail::mitccrh_pair<1>(h0 + k, h1 + k, x + k, scheduled_key_ + key_used_ + k,
+			                        (int)((g0 + (uint64_t)k) & kSlotMask), delta_);
+		key_used_ += K;
+	}
+
 private:
 	static constexpr uint64_t kSlotMask = (uint64_t{1} << ReuseShift) - 1;
 
+	// Δ and c_j(Δ), for hash_pair.
+	detail::MitccrhDelta delta_;
 	AES_KEY scheduled_key_[BatchSize];
 	block keys_[BatchSize];
 	int key_used_ = BatchSize;
@@ -478,6 +641,17 @@ private:
 		key_used_ = 0;
 	}
 
+	// The gid of the first of the next K scheduled lanes. Renews when they do
+	// not fit. With one K per schedule this is exactly key_used_ == BatchSize;
+	// a caller that mixes K within a schedule skips the leftover lanes instead
+	// of reading past the schedule or hashing a gid under a neighbouring
+	// bucket's key, and a skipped gid is never reused.
+	template<int K>
+	uint64_t take_lanes() {
+		if (key_used_ + K > BatchSize) renew_ks();
+		return lane_gid0_ + (uint64_t)key_used_;
+	}
+
 	// Shared body of hash / hash_cir: consume the next K scheduled lanes, H
 	// blocks each, through the slot-map tile. Lane k hashes gid g0 + k,
 	// g0 = lane_gid0_ + key_used_. A uniform bucket runs all K*H blocks under
@@ -490,14 +664,8 @@ private:
 	template<int K, int H, bool InPlace>
 	void consume(block * dst, const block * src) {
 		validate_hash_shape<K, H>();
-		// Renew when the next K lanes do not fit. With one K per schedule this
-		// is exactly key_used_ == BatchSize; a caller that mixes K within a
-		// schedule skips the leftover lanes instead of reading past the
-		// schedule or hashing a gid under a neighbouring bucket's key, and a
-		// skipped gid is never reused.
-		if (key_used_ + K > BatchSize) renew_ks();
+		const uint64_t g0 = take_lanes<K>();
 		const block * const s = InPlace ? dst : src;
-		const uint64_t g0 = lane_gid0_ + (uint64_t)key_used_;
 		if constexpr (ReuseShift > 0) {
 			if (scheduled_bucket_ != ~0ull) {   // uniform batch: every key == key 0
 				const int slot0 = (int)(g0 & kSlotMask);

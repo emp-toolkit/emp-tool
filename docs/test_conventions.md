@@ -11,8 +11,7 @@ Each primitive header gets one corresponding file under `test/<layer>/`,
 named `test_<header>.cpp`, where `<layer>` mirrors the source layer —
 `test/runtime/`, `test/ir/`, or `test/circuits/` (e.g. `crypto/f2k.h` →
 `test/runtime/test_f2k.cpp`). This is a convention, not an enforced
-invariant; known gap: `runtime/execution/privacy_free_*` has no dedicated
-test file (the registered execution test covers half-gates).
+invariant.
 Binaries land flat at `build/test_<header>` (`RUNTIME_OUTPUT_DIRECTORY` is the
 build root — no `build/test/` traversal).
 The numeric circuit headers use abbreviated names:

@@ -61,6 +61,14 @@ int main() {
 #elif CRYPTO_NEG_CASE == 20
 	MITCCRHBulk<8, 4> hash;
 	(void)hash;
+#elif CRYPTO_NEG_CASE == 21
+	MITCCRH<> hash;   // 16 pairs do not fit one 8-gid bucket
+	block x[16] = {}, h0[16], h1[16];
+	hash.hash_pair<16>(h0, h1, x);
+#elif CRYPTO_NEG_CASE == 22
+	MITCCRHBulk<8> hash;
+	block h0[3], h1[3];
+	hash.hash_pair<3>(h0, h1, blocks);
 #endif
 	return 0;
 }

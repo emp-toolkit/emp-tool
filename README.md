@@ -125,7 +125,7 @@ emp-tool/
 │   ├── core/        block, constants, utils, deterministic_mode
 │   ├── crypto/      PRG, PRP, AES, Rijndael-256, Hash, CCRH, MITCCRH, f2k, ec
 │   ├── io/          IOChannel, NetIO, TLSIO, TraceIO
-│   └── execution/   half-gate / privacy-free garbling leaf primitives
+│   └── execution/   half-gate garbling leaf primitives
 ├── ir/           context-free Boolean IR + execution contracts
 │   ├── program/validate/visit/passes/execute/schedule + .empbc assets/builtins/artifact
 │   ├── wire_value.h   the generic WireValue concept

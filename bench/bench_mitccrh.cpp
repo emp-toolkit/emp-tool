@@ -11,6 +11,8 @@
 //                                              y ^ AES_{S ^ (gid>>RS)}(y), y = c_j(x),
 //                                            c_j the map of the gid's slot j = gid mod 2^RS
 //   hash_cir<K, H>(blks)                     the same function
+//   set_delta(delta), hash_pair<K>(h0, h1, x)  x and x ^ Delta under one gid per lane:
+//                                            h0[k] = H(x[k]), h1[k] = H(x[k] ^ Delta)
 //   MITCCRHBulk<BatchSize, ReuseShift>       the general form: start_point(), next_gid(),
 //                                            renew_ks(gid), runs that span buckets
 
@@ -122,6 +124,27 @@ static double bench_gathered(double sec) {
 	}, &sink);
 }
 
+// The pairs a garbler or an OT sender hashes, x and x ^ Delta, through hash_pair:
+// K blocks written before each call, as in the gathered rows, and 2K hashes out.
+template <class Hash, int K>
+static double bench_pair_gathered(double sec) {
+	constexpr uint64_t kLabels = 1 << 12;
+	vector<block> labels(kLabels);
+	PRG().random_block(labels.data(), (int64_t)kLabels);
+	Hash mit;
+	mit.setS(makeBlock(1, 2));
+	mit.set_delta(labels[0] | makeBlock(0, 1));
+	block x[K], h0[K], h1[K], sink = zero_block;
+	uint64_t call = 0;
+	return run_for(sec, [&]() {
+		for (int i = 0; i < K; ++i)
+			x[i] = labels[(call * K + (uint64_t)i * 1031) & (kLabels - 1)];
+		++call;
+		mit.template hash_pair<K>(h0, h1, x);
+		for (int i = 0; i < K; ++i) sink = sink ^ h0[i] ^ h1[i];
+	}, &sink);
+}
+
 static void bench(double sec) {
 #if EMP_HAS_VAES512
 	cout << "AES SIMD tier: VAES-512 (4 blocks/vector)\n\n";
@@ -168,6 +191,12 @@ static void bench(double sec) {
 	print_vec("bulk   hash_cir<8,2> gathered", bench_gathered<Bulk, 8, 2, true>(sec), 16);
 	print_vec("stream hash<8,1> gathered", bench_gathered<Stream, 8, 1, false>(sec), 8);
 	print_vec("bulk   hash<8,1> gathered", bench_gathered<Bulk, 8, 1, false>(sec), 8);
+
+	cout << "\n=== hash_pair<K>: x and x ^ Delta under one gid, x written before each call ===\n";
+	print_vec("stream hash_pair<2> gathered", bench_pair_gathered<Stream, 2>(sec), 4);
+	print_vec("bulk   hash_pair<2> gathered", bench_pair_gathered<Bulk, 2>(sec), 4);
+	print_vec("stream hash_pair<8> gathered", bench_pair_gathered<Stream, 8>(sec), 16);
+	print_vec("bulk   hash_pair<8> gathered", bench_pair_gathered<Bulk, 8>(sec), 16);
 
 	cout << "\n=== MITCCRHBulk<8, 0>  (one key per gid, every gid in slot 0) ===\n";
 	print_vec("hash<2,4>  shift0", bench_hash<MITCCRHBulk<8, 0>, 2, 4>(sec), 8);

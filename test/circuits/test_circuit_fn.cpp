@@ -210,7 +210,7 @@ struct HalfGateGarbler {
     Wire not_gate(Wire a) { return a ^ delta; }
     Wire and_gate(Wire a, Wire b) {
         block rows[2];
-        const block c = halfgates_garble(a, a ^ delta, b, b ^ delta, delta, rows, &hash);
+        const block c = halfgates_garble(a, b, rows, &hash);   // hash holds delta
         table.insert(table.end(), rows, rows + 2);
         return c;
     }
@@ -283,6 +283,7 @@ static void sweep_workspace_reuse() {
             block hash_seed;
             prg.random_block(&hash_seed, 1);
             g.hash.setS(hash_seed);
+            g.hash.set_delta(g.delta);
             auto labels = [&](int n) {
                 std::vector<block> w((std::size_t)n);
                 prg.random_block(w.data(), n);

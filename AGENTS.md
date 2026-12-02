@@ -11,8 +11,8 @@ own umbrella header) that higher-level OT and MPC protocol libraries
 build on:
 
 - `runtime/` — the substrate: `block`, crypto utilities (AES, hash, PRG,
-  group ops), IO channels (`NetIO`, `TLSIO`), and the per-gate garbling
-  primitives (half-gate / privacy-free).
+  group ops), IO channels (`NetIO`, `TLSIO`), and the per-gate half-gate
+  garbling primitives.
 - `ir/` — the `BooleanContext` concept with the reusable contexts
   (`ClearCtx` / `CountCtx` / `DigestCtx` / `RecordCtx`), the
   `BooleanProgram` IR + `.empbc` format, and the session contracts

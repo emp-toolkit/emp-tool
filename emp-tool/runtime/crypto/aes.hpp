@@ -46,6 +46,14 @@ inline void aes_tiles_src(Source&& src, Store&& store, const AES_KEY *kk) {
 		return;
 	}
 #endif
+	// GCC leaves this loop rolled once a tile's source grows, as MITCCRH's
+	// slot-map tile does, and each tile's ten rounds then wait on one another;
+	// unrolled, the tiles' rounds interleave. Clang unrolls it on its own, and
+	// forcing a full unroll there spills the tiles' state (on aarch64), so the
+	// pragma is GCC's only.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 64
+#endif
 	for (int t = 0; t < n_tiles; ++t) {
 		auto pt = src(t);
 		store(t, L::encrypt(pt, rk), pt);

@@ -17,6 +17,7 @@ int main(void) {
 	delta = delta | makeBlock(0x0, 0x1);
 	prg.random_block(&hash_seed, 1);
 	mi_gen.setS(hash_seed);
+	mi_gen.set_delta(delta);
 
 	block data1[2];
 	MITCCRH<> mi_eva;
@@ -29,7 +30,7 @@ int main(void) {
 	auto start = clock_start();
 	for(int64_t i = 0; i < gates; ++i) {
 		prg.random_block(data, 2);
-		w0 = halfgates_garble(data[0], data[0]^delta, data[1], data[1]^delta, delta, table, &mi_gen);
+		w0 = halfgates_garble(data[0], data[1], table, &mi_gen);
 		w1 = w0 ^ delta;
 
 		data1[0] = data[0] ^ delta;
