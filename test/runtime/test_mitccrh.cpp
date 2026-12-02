@@ -10,6 +10,9 @@
 //                                            gids, hash K*H blocks under its bucket key:
 //                                              y ^ AES_{S ^ (gid>>RS)}(y), y = c_j(x)
 //   hash_cir<K, H>(blks)                     the same function
+//   set_delta(delta), delta()                install / read Delta, for hash_pair
+//   hash_pair<K>(h0, h1, x)                  x and x ^ Delta under one gid per lane:
+//                                              h0[k] = H(x[k]), h1[k] = H(x[k] ^ Delta)
 //   MITCCRHBulk<BatchSize, ReuseShift>       the general form: start_point(), next_gid(),
 //                                            renew_ks(gid), runs that span buckets
 // j = gid mod 2^RS is the gid's slot in its bucket, and c_j multiplies the block
@@ -77,6 +80,16 @@ static void example() {
 	bulk.renew_ks(uint64_t{5} * 8);
 	bulk.hash_cir<4, 1>(buf4);
 	cout << "  gate 5 / gid 40 lane 0 = " << buf4[0] << "\n";
+
+	// (5) set_delta + hash_pair: a garbler, or an OT sender, holds x and
+	// x ^ Delta and hashes both under one gid. The slot map is linear, so the
+	// second costs one XOR; the outputs are those of hash<K, 2> on the two.
+	mit.setS(S);
+	mit.set_delta(makeBlock(0x0123ULL, 0x4567ULL));
+	block x[2] = {makeBlock(0, 0xAA), makeBlock(0, 0xBB)}, h0[2], h1[2];
+	mit.hash_pair<2>(h0, h1, x);
+	cout << "  hash_pair<2> h0[0]  = " << h0[0] << "   H(x[0])\n";
+	cout << "  hash_pair<2> h1[0]  = " << h1[0] << "   H(x[0] ^ delta)\n";
 }
 
 // ---------- correctness ----------
@@ -559,6 +572,116 @@ static bool check_out_of_place(const char *name) {
 	return ok;
 }
 
+// ---- hash_pair: x and x ^ Delta under one gid ----
+
+// hash_pair<K> against the reference on x and x ^ Delta at each lane's gid. It
+// takes its gids as hash<K, H> does, so the stream model applies. Every fourth
+// call is a hash<1, 1> on the same stream, and every other pair call hashes in
+// place (h0 = x).
+template <int K, int RS, int A>
+static bool check_pair_against_reference(int calls) {
+	const block S = makeBlock(0xfeedULL, 0xbeefULL);
+	block delta;
+	PRG().random_block(&delta, 1);
+	MITCCRH<RS, A> mit;
+	mit.setS(S);
+	mit.set_delta(delta);
+	StreamModel model;
+	bool ok = same(mit.delta(), delta);
+	for (int call = 0; call < calls; ++call) {
+		if (call % 4 == 3) {
+			block one, in;
+			PRG().random_block(&one, 1);
+			in = one;
+			mit.template hash<1, 1>(&one);
+			const uint64_t g = model.take(1);
+			ok &= same(one, ref_hash(in, gid_key(S, g, RS), gid_slot(g, RS)));
+			continue;
+		}
+		block x[K], saved[K], h0[K], h1[K];
+		PRG().random_block(x, K);
+		memcpy(saved, x, sizeof(x));
+		if (call % 2 == 0) {
+			mit.template hash_pair<K>(h0, h1, x);
+			ok &= memcmp(x, saved, sizeof(x)) == 0;
+		} else {
+			memcpy(h0, x, sizeof(x));
+			mit.template hash_pair<K>(h0, h1, h0);
+		}
+		const uint64_t g0 = model.take(K);
+		for (int k = 0; k < K; ++k) {
+			const uint64_t g = g0 + (uint64_t)k;
+			ok &= same(h0[k], ref_hash(saved[k], gid_key(S, g, RS), gid_slot(g, RS)));
+			ok &= same(h1[k], ref_hash(saved[k] ^ delta, gid_key(S, g, RS), gid_slot(g, RS)));
+		}
+	}
+	ostringstream os;
+	os << "  [MITCCRH<" << RS << "," << A << ">::hash_pair<" << K << "> = reference]";
+	report(os.str(), ok);
+	return ok;
+}
+
+// hash_pair<K> gives the blocks hash<K, 2> gives on the lanes {x[k], x[k] ^ Delta},
+// on two instances that take the same gids. A MITCCRHBulk starts at gid0: from
+// gid 7 every schedule spans two buckets, and each lane runs under its own key.
+template <class Hash, int K>
+static bool check_pair_matches_hash(const char *name, uint64_t gid0 = 0) {
+	const block S = makeBlock(0xabcdULL, 0xef01ULL);
+	block delta;
+	PRG().random_block(&delta, 1);
+	Hash pair, plain;
+	pair.setS(S);
+	plain.setS(S);
+	if constexpr (requires(Hash h) { h.renew_ks(uint64_t{0}); }) {
+		pair.renew_ks(gid0);
+		plain.renew_ks(gid0);
+	}
+	pair.set_delta(delta);
+	bool ok = true;
+	for (int call = 0; call < 40; ++call) {
+		block x[K], h0[K], h1[K], lanes[2 * K];
+		PRG().random_block(x, K);
+		for (int k = 0; k < K; ++k) {
+			lanes[2 * k] = x[k];
+			lanes[2 * k + 1] = x[k] ^ delta;
+		}
+		pair.template hash_pair<K>(h0, h1, x);
+		plain.template hash<K, 2>(lanes);
+		for (int k = 0; k < K; ++k) ok &= same(h0[k], lanes[2 * k]) && same(h1[k], lanes[2 * k + 1]);
+	}
+	ostringstream os;
+	os << "  [" << name << " hash_pair<" << K << "> = hash<" << K << ",2> of the pairs"
+	   << (gid0 ? ", gid " + to_string(gid0) + " on" : string()) << "]";
+	report(os.str(), ok);
+	return ok;
+}
+
+// setS keeps Delta: a stream restarted under S2 hashes its pairs as a fresh
+// instance under S2 with the same Delta, which may also be set before setS.
+static bool check_pair_delta_kept_by_setS() {
+	const block S1 = makeBlock(0x10ULL, 0x20ULL), S2 = makeBlock(0x30ULL, 0x40ULL);
+	block delta;
+	PRG().random_block(&delta, 1);
+	MITCCRH<> mit, fresh;
+	mit.set_delta(delta);
+	mit.setS(S1);
+	block x[2], h0[2], h1[2], r0[2], r1[2];
+	PRG().random_block(x, 2);
+	mit.hash_pair<2>(h0, h1, x);
+	mit.setS(S2);
+	fresh.setS(S2);
+	fresh.set_delta(delta);
+	bool ok = same(mit.delta(), delta);
+	for (int call = 0; call < 20; ++call) {
+		PRG().random_block(x, 2);
+		mit.hash_pair<2>(h0, h1, x);
+		fresh.hash_pair<2>(r0, r1, x);
+		ok &= memcmp(h0, r0, sizeof(h0)) == 0 && memcmp(h1, r1, sizeof(h1)) == 0;
+	}
+	report("  [MITCCRH setS keeps Delta]", ok);
+	return ok;
+}
+
 // ---- MITCCRHBulk: the general form ----
 
 // hash<K, H> from an unaligned gid0 = 7 (RS > 0 exercises the
@@ -809,6 +932,28 @@ static bool run_correctness() {
 	ok &= check_out_of_place<MITCCRH<>, 8, 4, false>("MITCCRH");
 	ok &= check_out_of_place<MITCCRH<>, 2, 1, true>("MITCCRH");
 	ok &= check_out_of_place<MITCCRH<>, 6, 2, true>("MITCCRH");
+
+	cout << "=== correctness: hash_pair (x and x ^ Delta under one gid) ===\n";
+	ok &= check_pair_against_reference<1, 3, 8>(40);
+	ok &= check_pair_against_reference<2, 3, 8>(60);   // half-gate garbler
+	ok &= check_pair_against_reference<2, 3, 1>(40);   // one key per batch
+	ok &= check_pair_against_reference<4, 3, 3>(40);
+	ok &= check_pair_against_reference<8, 3, 8>(40);   // OT sender
+	ok &= check_pair_against_reference<8, 3, 2>(40);
+	ok &= check_pair_against_reference<3, 2, 3>(40);   // K not a power of two
+	ok &= check_pair_against_reference<6, 3, 8>(40);   // 6 lanes in an aligned run of 8
+	ok &= check_pair_against_reference<7, 3, 4>(30);
+	ok &= check_pair_against_reference<2, 1, 8>(40);   // ReuseShift 1: buckets of 2
+	ok &= check_pair_against_reference<4, 2, 2>(40);   // ReuseShift 2: buckets of 4
+	ok &= check_pair_against_reference<1, 0, 5>(40);   // ReuseShift 0: a key per gid
+	ok &= check_pair_matches_hash<MITCCRH<>, 2>("MITCCRH");
+	ok &= check_pair_matches_hash<MITCCRH<>, 8>("MITCCRH");
+	ok &= check_pair_matches_hash<MITCCRHBulk<8>, 2>("MITCCRHBulk");
+	ok &= check_pair_matches_hash<MITCCRHBulk<8>, 8>("MITCCRHBulk");
+	ok &= check_pair_matches_hash<MITCCRHBulk<8>, 2>("MITCCRHBulk", 7);
+	ok &= check_pair_matches_hash<MITCCRHBulk<8>, 8>("MITCCRHBulk", 7);
+	ok &= check_pair_matches_hash<MITCCRHBulk<8, 0>, 4>("MITCCRHBulk<8, 0>");
+	ok &= check_pair_delta_kept_by_setS();
 
 	cout << "=== correctness: MITCCRHBulk ===\n";
 	ok &= check_bulk_next_gid();

@@ -97,6 +97,15 @@ metadata is numeric (see the README's version guidance).
   x86's key-after form.
 - `AesLane<4>::store_first<R>(p, v)` stores the first `R` (1 to 3) blocks of a
   vector under a write mask.
+- `MITCCRH::hash_pair<K>(h0, h1, x)` and `MITCCRHBulk::hash_pair<K>`, with
+  `set_delta(Δ)` and `delta()`: the pair a half-gate garbler or an OT sender
+  hashes, `x` and `x ⊕ Δ`, under one gid per lane, as `h0[k] = H(x[k])` and
+  `h1[k] = H(x[k] ⊕ Δ)`, the blocks `hash<K, 2>` returns for the lanes
+  `{x[k], x[k] ⊕ Δ}`. The slot maps are linear, so `set_delta` computes
+  `c_j(Δ)` for every slot once, and where the lanes fill whole vectors the map
+  of `x ⊕ Δ` costs one XOR. `setS` keeps `Δ`. `hash_pair` and `delta()` stop
+  the process if `set_delta` was never called, since a pair hashed with no `Δ`
+  would be `x` and `x` itself.
 
 ### Changed
 
@@ -108,6 +117,11 @@ metadata is numeric (see the README's version guidance).
 - `AesLane` (`core/simd_tier.h`) gains `shuffle_bytes`, a byte shuffle within
   each block, and `xor3`, and loses `lane_offsets`. `EMP_AES_TARGET_ATTR`
   enables SSSE3 on the AES-NI tier.
+- `halfgates_garble(LA0, LB0, table, mitccrh)` takes each input's 0-label
+  only: the garbler's hash holds `delta` (`set_delta`), and `hash_pair` hashes
+  each 0-label with the label ⊕ `delta` under the half's gid. The 1-labels and
+  `delta` are no longer arguments. The tables and output labels are those of
+  hashing the four labels with `hash_cir<2, 2>`.
 - Test mode is now deterministic mode, a name for what it does: randomness is
   predictable, not testing-specific. The CMake option is
   `EMP_DETERMINISTIC_MODE`, which the build also exports as a compile definition,
@@ -250,6 +264,13 @@ metadata is numeric (see the README's version guidance).
   instead of a square root per candidate: when the first candidate's g(x) is
   not a square, the second candidate's root comes from the same exponentiation
   by three field multiplications. It returns the same points.
+
+### Removed
+
+- Privacy-free garbling, `privacy_free_garble` / `privacy_free_eval`
+  (`runtime/execution/privacy_free.h`). Nothing in emp-tool used it, and it
+  hashed under a caller-supplied fixed AES key with an XOR tweak, the shape
+  MITCCRH no longer uses.
 
 ### Fixed
 

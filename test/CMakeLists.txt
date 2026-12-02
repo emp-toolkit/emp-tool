@@ -125,8 +125,10 @@ set(_crypto_neg_msg
     "R256_ecb_encrypt_blks: block count must be non-negative"
     "R256_ecb_decrypt_blks: block count must be non-negative"
     "MITCCRH: ReuseShift out of range"
-    "MITCCRHBulk: ReuseShift out of range")
-foreach(neg RANGE 1 20)
+    "MITCCRHBulk: ReuseShift out of range"
+    "MITCCRH: bit_ceil"
+    "MITCCRHBulk: K must divide BatchSize")
+foreach(neg RANGE 1 22)
     add_executable(crypto_contract_neg_${neg} EXCLUDE_FROM_ALL runtime/crypto_contract_probes.cpp)
     target_link_libraries(crypto_contract_neg_${neg} PRIVATE emp-tool::emp-tool)
     target_compile_definitions(crypto_contract_neg_${neg} PRIVATE CRYPTO_NEG_CASE=${neg})
@@ -137,6 +139,25 @@ foreach(neg RANGE 1 20)
              WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
     set_tests_properties(crypto_contract_neg_${neg} PROPERTIES
         PASS_REGULAR_EXPRESSION "${_expect}" RUN_SERIAL TRUE)
+endforeach()
+
+# Run-time misuse: each case runs one misuse, which must stop the process with
+# the case's message (error() exits; the exit status is not what is checked).
+set(_crypto_runtime_neg_msg
+    "MITCCRH: set_delta\\(\\) was never called"         # 1 MITCCRH::hash_pair
+    "MITCCRH: set_delta\\(\\) was never called"         # 2 MITCCRH::delta
+    "MITCCRHBulk: set_delta\\(\\) was never called"     # 3 MITCCRHBulk::hash_pair
+    "MITCCRHBulk: set_delta\\(\\) was never called")    # 4 MITCCRHBulk::delta
+add_executable(crypto_runtime_probes runtime/crypto_runtime_probes.cpp)
+target_link_libraries(crypto_runtime_probes PRIVATE emp-tool::emp-tool)
+set_target_properties(crypto_runtime_probes PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(neg RANGE 1 4)
+    math(EXPR _idx "${neg} - 1")
+    list(GET _crypto_runtime_neg_msg ${_idx} _expect)
+    add_test(NAME crypto_runtime_neg_${neg} COMMAND crypto_runtime_probes ${neg})
+    set_tests_properties(crypto_runtime_neg_${neg} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${_expect}")
 endforeach()
 
 add_test_case(runtime test_deterministic_mode)

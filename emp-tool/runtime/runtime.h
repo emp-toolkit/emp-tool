@@ -2,9 +2,9 @@
 #define EMP_RUNTIME_RUNTIME_H__
 
 // runtime — the low-level substrate: core (block / utils / constants / deterministic_mode /
-// simd_tier), the runtime crypto primitives, the IO channels, and the garbling leaf
-// primitives (half-gate / privacy-free). It defines no circuit values, no IR, and
-// no sessions; the ir and circuits layers build on it.
+// simd_tier), the runtime crypto primitives, the IO channels, and the half-gate
+// garbling leaf primitives. It defines no circuit values, no IR, and no sessions;
+// the ir and circuits layers build on it.
 
 // emp-tool's wire formats and most internal byte/bit packings assume little-endian.
 // KDF (hash.h), block packing (block.h), and any IO that memcpy's an integer over
@@ -41,6 +41,5 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
 #include "emp-tool/third_party/ThreadPool.h"
 
 #include "emp-tool/runtime/execution/half_gate.h"
-#include "emp-tool/runtime/execution/privacy_free.h"
 
 #endif  // EMP_RUNTIME_RUNTIME_H__

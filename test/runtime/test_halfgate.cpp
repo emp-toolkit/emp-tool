@@ -17,12 +17,44 @@ static void garble_trace(const array<array<block, 2>, 12>& labels,
                          array<block, 12>& outputs) {
 	Hash hash;
 	hash.setS(hash_seed);
-	for (size_t i = 0; i < labels.size(); ++i) {
-		outputs[i] = halfgates_garble(
-		    labels[i][0], labels[i][0] ^ delta,
-		    labels[i][1], labels[i][1] ^ delta,
-		    delta, tables.data() + 2 * i, &hash);
+	hash.set_delta(delta);
+	for (size_t i = 0; i < labels.size(); ++i)
+		outputs[i] = halfgates_garble(labels[i][0], labels[i][1], tables.data() + 2 * i, &hash);
+}
+
+// The garbler written out over hash_cir<2, 2> on the four labels {A0, A0 ^ delta,
+// B0, B0 ^ delta}, the form halfgates_garble had before hash_pair.
+template <class Hash>
+static block garble_four_labels(block LA0, block LB0, block delta, block* table, Hash* hash) {
+	const bool pa = getLSB(LA0), pb = getLSB(LB0);
+	block in[4] = {LA0, LA0 ^ delta, LB0, LB0 ^ delta}, H[4];
+	hash->template hash_cir<2, 2>(H, in);
+	table[0] = H[0] ^ H[1] ^ (select_mask[pb] & delta);
+	block W0 = H[0] ^ (select_mask[pa] & table[0]);
+	const block tmp = H[2] ^ H[3];
+	table[1] = tmp ^ LA0;
+	W0 ^= H[2] ^ (select_mask[pb] & tmp);
+	return W0;
+}
+
+// halfgates_garble gives the tables and output labels of the four-label form,
+// gate for gate on one gid stream.
+template <class Hash>
+static bool pair_garbler_matches_four_labels(PRG& prg, block delta, block hash_seed) {
+	Hash pair_hash, four_hash;
+	pair_hash.setS(hash_seed);
+	pair_hash.set_delta(delta);
+	four_hash.setS(hash_seed);
+	bool ok = true;
+	for (int gate = 0; gate < 64; ++gate) {
+		block ab[2], t_pair[2], t_four[2];
+		prg.random_block(ab, 2);
+		if (gate % 8 == 7) ab[1] = ab[0];   // AND(a, a): both halves hash one label
+		const block w_pair = halfgates_garble(ab[0], ab[1], t_pair, &pair_hash);
+		const block w_four = garble_four_labels(ab[0], ab[1], delta, t_four, &four_hash);
+		ok &= cmpBlock(&w_pair, &w_four, 1) && cmpBlock(t_pair, t_four, 2);
 	}
+	return ok;
 }
 
 // The same 12 gates garbled under two hash instances must give the same tables
@@ -48,6 +80,7 @@ int main(void) {
 	delta = delta | makeBlock(0x0, 0x1);
 	prg.random_block(&hash_seed, 1);
 	mi_gen.setS(hash_seed);
+	mi_gen.set_delta(delta);
 
 	// receiver
 	block data1[2];
@@ -61,7 +94,7 @@ int main(void) {
 		for(int jj = 0; jj < 2; ++jj) {
 			for(int i = 0; i < 8; ++i) {
 				prg.random_block(data, 2);
-				w0 = halfgates_garble(data[0], data[0]^delta, data[1], data[1]^delta, delta, table, &mi_gen);
+				w0 = halfgates_garble(data[0], data[1], table, &mi_gen);
 				w1 = w0 ^ delta;
 
 				if(ii == 1) data1[0] = data[0] ^ delta; else data1[0] = data[0];
@@ -90,12 +123,13 @@ int main(void) {
 		block S, a, b, c, t_ab[2], t_ac[2], t_aa[2];
 		prg.random_block(&S, 1);
 		mi.setS(S);
+		mi.set_delta(delta);
 		prg.random_block(&a, 1);
 		prg.random_block(&b, 1);
 		prg.random_block(&c, 1);
-		halfgates_garble(a, a ^ delta, b, b ^ delta, delta, t_ab, &mi);
-		halfgates_garble(a, a ^ delta, c, c ^ delta, delta, t_ac, &mi);
-		halfgates_garble(a, a ^ delta, a, a ^ delta, delta, t_aa, &mi);
+		halfgates_garble(a, b, t_ab, &mi);
+		halfgates_garble(a, c, t_ac, &mi);
+		halfgates_garble(a, a, t_aa, &mi);
 		block fan_out = t_ab[0] ^ t_ac[0];
 		block self    = t_aa[0] ^ t_aa[1] ^ a;
 		if (cmpBlock(&fan_out, &zero_block, 1) || cmpBlock(&fan_out, &delta, 1) ||
@@ -114,7 +148,13 @@ int main(void) {
 	bool bulk_equal = same_transcript<MITCCRH<>, MITCCRHBulk<8>>(prg, delta, hash_seed);
 	cout << "MITCCRH and MITCCRHBulk transcripts equal ... "
 	     << (bulk_equal ? "check" : "FAIL") << "\n";
+	// The garbler hashes each label and the label ^ delta with hash_pair; the
+	// tables are those of hashing the four labels with hash_cir<2, 2>.
+	bool four_labels = pair_garbler_matches_four_labels<MITCCRH<>>(prg, delta, hash_seed) &&
+	                   pair_garbler_matches_four_labels<MITCCRHBulk<8>>(prg, delta, hash_seed);
+	cout << "hash_pair garbler = four-label hash_cir<2, 2> garbler ... "
+	     << (four_labels ? "check" : "FAIL") << "\n";
 	// Throughput measurement lives in bench/bench_halfgate.cpp (build-only).
 
-	return ahead_invariant && bulk_equal ? 0 : 1;
+	return ahead_invariant && bulk_equal && four_labels ? 0 : 1;
 }

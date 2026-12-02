@@ -45,9 +45,8 @@ ciphertext):
 
 - [half_gate.h](../emp-tool/runtime/execution/half_gate.h) — `halfgates_garble` /
   `halfgates_eval` (Zahur–Rosulek–Evans half-gates).
-- [privacy_free.h](../emp-tool/runtime/execution/privacy_free.h) — `privacy_free_garble` /
-  `privacy_free_eval`.
 
 A garbled context calls `halfgates_garble`/`halfgates_eval` directly inside its
-`and_gate`. The OT that feeds private inputs lives in the protocol library, not
-in emp-tool.
+`and_gate`. The garbler's `MITCCRH` holds its Δ (`set_delta`), so
+`halfgates_garble` takes only the 0-labels of the two inputs. The OT that feeds
+private inputs lives in the protocol library, not in emp-tool.

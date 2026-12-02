@@ -7,8 +7,7 @@ emp-tool is the base layer of a toolkit for secure multi-party computation
 
 - `emp-tool/runtime/`: `block`, crypto primitives (AES, PRG, hash, random
   oracle, CCRH/MITCCRH, GF(2^128), P-256 via OpenSSL, Rijndael-256), the IO
-  channels (`NetIO`, `TLSIO`) and the per-gate garbling functions (half-gates,
-  privacy-free).
+  channels (`NetIO`, `TLSIO`) and the per-gate garbling functions (half-gates).
 - `emp-tool/ir/`: the `BooleanProgram` circuit IR, its `.empbc` file format,
   validation, transforms, and the session contracts.
 - `emp-tool/circuits/`: circuit value types (`Bit_T`, `UInt_T`, `Int_T`,
@@ -55,11 +54,11 @@ So untrusted input enters only from other parties:
    - `TLSIO` runs a TLS 1.3 handshake with a pinned peer key and derives the
      session root from the TLS exporter.
 2. **Garbled tables.** A protocol library receives them with `recv_block` and
-   passes them to `halfgates_eval` (`runtime/execution/half_gate.h`) or
-   `privacy_free_eval` (`privacy_free.h`). The garbler must not learn the
-   evaluator's inputs. The evaluator must not learn the global offset Δ or
-   any label it was not given. The per-gate tweak in `mitccrh.h` is
-   security-critical, because a tweak collision between gates leaks Δ.
+   passes them to `halfgates_eval` (`runtime/execution/half_gate.h`). The
+   garbler must not learn the evaluator's inputs. The evaluator must not learn
+   the global offset Δ or any label it was not given. The per-gate tweak in
+   `mitccrh.h` is security-critical, because a tweak collision between gates
+   leaks Δ.
 3. **Network attacker.**
    - On `TLSIO`, an attacker without the pinned private key must not be able
      to impersonate a party or read or alter traffic.
