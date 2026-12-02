@@ -105,19 +105,25 @@ inline constexpr MitccrhSlotMap kMitccrhSlot[8] = {
 	mitccrh_slot_map(0b0110, 0b1110, 0b1011, 0b1001),   // (d2^d1,    d3^d2^d1, d3^d1^d0, d3^d0   )
 };
 
-// Rank over GF(2) of the 4x4 matrix a ⊕ b (b = nullptr: of a).
-constexpr int mitccrh_rank4(const uint8_t *a, const uint8_t *b) {
-	int m[4] = {};
-	for (int r = 0; r < 4; ++r) m[r] = a[r] ^ (b ? b[r] : 0);
+// The map c ⊕ c': each output word's mask is the XOR of the two maps' masks.
+constexpr MitccrhSlotMap mitccrh_slot_map_xor(MitccrhSlotMap a, MitccrhSlotMap b) {
+	MitccrhSlotMap m{};
+	for (int r = 0; r < 4; ++r) m.word[r] = (uint8_t)(a.word[r] ^ b.word[r]);
+	return m;
+}
+// Rank over GF(2) of a map's 4x4 matrix, row r the mask word[r]. The maps are
+// passed by value: GCC's -fsanitize=null turns a pointer test into code that
+// is not a constant expression, and this runs in a static_assert.
+constexpr int mitccrh_rank4(MitccrhSlotMap m) {
 	int rank = 0;
 	for (int bit = 0; bit < 4; ++bit) {
 		int piv = -1;
 		for (int i = rank; i < 4; ++i)
-			if ((m[i] >> bit) & 1) { piv = i; break; }
+			if ((m.word[i] >> bit) & 1) { piv = i; break; }
 		if (piv < 0) continue;
-		const int t = m[rank]; m[rank] = m[piv]; m[piv] = t;
+		const uint8_t t = m.word[rank]; m.word[rank] = m.word[piv]; m.word[piv] = t;
 		for (int i = 0; i < 4; ++i)
-			if (i != rank && ((m[i] >> bit) & 1)) m[i] ^= m[rank];
+			if (i != rank && ((m.word[i] >> bit) & 1)) m.word[i] = (uint8_t)(m.word[i] ^ m.word[rank]);
 		++rank;
 	}
 	return rank;
@@ -126,15 +132,15 @@ constexpr int mitccrh_rank4(const uint8_t *a, const uint8_t *b) {
 // c_j ⊕ id and c_j ⊕ c_j' are bijections. Also checked: slot 0 is σ, and every
 // output word takes one to three input words (three byte shuffles suffice).
 constexpr bool mitccrh_slot_maps_ok() {
-	constexpr uint8_t id[4] = {1, 2, 4, 8};
+	constexpr MitccrhSlotMap id{{1, 2, 4, 8}};
 	constexpr uint8_t sigma_map[4] = {0b0100, 0b1000, 0b0101, 0b1010};
 	for (int r = 0; r < 4; ++r)
 		if (kMitccrhSlot[0].word[r] != sigma_map[r]) return false;
 	for (int j = 0; j < 8; ++j) {
-		if (mitccrh_rank4(kMitccrhSlot[j].word, nullptr) != 4) return false;
-		if (mitccrh_rank4(kMitccrhSlot[j].word, id) != 4) return false;
+		if (mitccrh_rank4(kMitccrhSlot[j]) != 4) return false;
+		if (mitccrh_rank4(mitccrh_slot_map_xor(kMitccrhSlot[j], id)) != 4) return false;
 		for (int k = j + 1; k < 8; ++k)
-			if (mitccrh_rank4(kMitccrhSlot[j].word, kMitccrhSlot[k].word) != 4) return false;
+			if (mitccrh_rank4(mitccrh_slot_map_xor(kMitccrhSlot[j], kMitccrhSlot[k])) != 4) return false;
 		for (int r = 0; r < 4; ++r) {
 			const int terms = std::popcount((unsigned)kMitccrhSlot[j].word[r]);
 			if (terms < 1 || terms > 3) return false;
