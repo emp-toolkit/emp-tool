@@ -25,6 +25,16 @@ int main(int argc, char **argv) {
 	} else if (c == 4) {
 		MITCCRHBulk<8> hash;
 		(void)hash.delta();
+	} else if (c == 5) {   // without setS, every instance would hash under one key
+		MITCCRH<> hash;
+		hash.hash<8, 1>(x);
+	} else if (c == 6) {
+		MITCCRHBulk<8> hash;
+		hash.hash<8, 1>(x);
+	} else if (c == 7) {
+		MITCCRH<> hash;
+		hash.set_delta(makeBlock(3, 4));
+		hash.hash_pair<2>(h0, h1, x);
 	}
 	std::printf("case %d: the misuse was not stopped\n", c);
 	return 0;

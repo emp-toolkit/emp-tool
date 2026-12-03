@@ -147,12 +147,15 @@ set(_crypto_runtime_neg_msg
     "MITCCRH: set_delta\\(\\) was never called"         # 1 MITCCRH::hash_pair
     "MITCCRH: set_delta\\(\\) was never called"         # 2 MITCCRH::delta
     "MITCCRHBulk: set_delta\\(\\) was never called"     # 3 MITCCRHBulk::hash_pair
-    "MITCCRHBulk: set_delta\\(\\) was never called")    # 4 MITCCRHBulk::delta
+    "MITCCRHBulk: set_delta\\(\\) was never called"     # 4 MITCCRHBulk::delta
+    "MITCCRH: setS\\(\\) was never called"              # 5 MITCCRH::hash
+    "MITCCRHBulk: setS\\(\\) was never called"          # 6 MITCCRHBulk::hash
+    "MITCCRH: setS\\(\\) was never called")             # 7 MITCCRH::hash_pair
 add_executable(crypto_runtime_probes runtime/crypto_runtime_probes.cpp)
 target_link_libraries(crypto_runtime_probes PRIVATE emp-tool::emp-tool)
 set_target_properties(crypto_runtime_probes PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-foreach(neg RANGE 1 4)
+foreach(neg RANGE 1 7)
     math(EXPR _idx "${neg} - 1")
     list(GET _crypto_runtime_neg_msg ${_idx} _expect)
     add_test(NAME crypto_runtime_neg_${neg} COMMAND crypto_runtime_probes ${neg})

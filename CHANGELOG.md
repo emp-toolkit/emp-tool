@@ -122,6 +122,12 @@ metadata is numeric (see the README's version guidance).
   each 0-label with the label ⊕ `delta` under the half's gid. The 1-labels and
   `delta` are no longer arguments. The tables and output labels are those of
   hashing the four labels with `hash_cir<2, 2>`.
+- `MITCCRH` and `MITCCRHBulk` are 64-byte aligned: they hold `c_j(Δ)` for the
+  512-bit loads. `new`, containers and automatic storage align them; memory
+  from `malloc` for placement new must be aligned by hand.
+- `MITCCRH` and `MITCCRHBulk` stop the process when they would hash before
+  `setS` was ever called, which used to hash under the zero start point, the
+  same keys in every such instance.
 - Test mode is now deterministic mode, a name for what it does: randomness is
   predictable, not testing-specific. The CMake option is
   `EMP_DETERMINISTIC_MODE`, which the build also exports as a compile definition,
@@ -193,11 +199,11 @@ metadata is numeric (see the README's version guidance).
   first parameter and `Ahead`, which only chooses when keys are scheduled,
   the second, so the first parameter is no longer the batch size: for any
   batch size B, write `MITCCRH<B>` as `MITCCRH<>` and `MITCCRH<B, RS>` as
-  `MITCCRH<RS>` (`MITCCRH<8>` now means `ReuseShift = 8`, one key per 256
-  gids), provided every K the instance hashes has `bit_ceil(K)` at most
-  `2^RS`, 8 for `MITCCRH<>`. Such an instance that hashes one power-of-two
-  K takes the same gids as before (its bytes change with the slot maps; see
-  Security). Use `MITCCRHBulk<BatchSize, ReuseShift>`
+  `MITCCRH<RS>` (the first parameter is now `ReuseShift`, 0 to 3, so
+  `MITCCRH<8>` no longer compiles), provided every K the instance hashes has
+  `bit_ceil(K)` at most `2^RS`, 8 for `MITCCRH<>`. Such an instance that
+  hashes one power-of-two K takes the same gids as before (its bytes change
+  with the slot maps; see Security). Use `MITCCRHBulk<BatchSize, ReuseShift>`
   for `renew_ks(gid)`, a K with `bit_ceil(K)` above `2^ReuseShift`, or
   `ReuseShift = 0` with K > 1. An instance that mixes K values, or hashes a
   K that is not a power of two, now aligns each call to `bit_ceil(K)`, so

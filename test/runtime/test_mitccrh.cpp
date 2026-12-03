@@ -17,7 +17,9 @@
 //                                            renew_ks(gid), runs that span buckets
 // j = gid mod 2^RS is the gid's slot in its bucket, and c_j multiplies the block
 // by one of eight GF(16) elements (c_0 = sigma), so the gids that share one bucket
-// key (RS > 0) hash the same block, and blocks a party chooses, to unrelated values.
+// key (RS > 0) hash the same block to unrelated values, and so they do the blocks a
+// party chooses, as long as those carry the secret offset Delta. Blocks with no
+// offset can be made to meet (check_equalized_inputs).
 
 #include "emp-tool/emp-tool.h"
 
@@ -156,6 +158,11 @@ static_assert(std::is_same_v<MITCCRH<>, MITCCRH<3, 8>>,
               "MITCCRH's defaults are ReuseShift = 3 (8x key reuse, 3-bit MI deduction) and Ahead = 8");
 static_assert(std::is_same_v<MITCCRHBulk<8>, MITCCRHBulk<8, 3>>,
               "MITCCRHBulk's default ReuseShift is 3");
+// Both classes hold c_j(Delta) 64-byte aligned for the 512-bit loads, so the
+// objects are 64-byte aligned, and memory for one from malloc must be aligned by
+// hand before placement new. A change here changes what callers must do.
+static_assert(alignof(MITCCRH<>) == 64 && alignof(MITCCRHBulk<8>) == 64,
+              "MITCCRH and MITCCRHBulk are 64-byte aligned (detail::MitccrhDelta)");
 
 static void report(const string &what, bool ok) {
 	cout << left << setw(64) << what << (ok ? "OK" : "FAIL") << "\n";
@@ -217,6 +224,61 @@ static bool check_reuse_shift_0_is_gkwwy() {
 			for (int h = 0; h < 2; ++h) ok &= same(out[k * 2 + h], gkwwy(in[k * 2 + h], g + (uint64_t)k));
 	}
 	report("  [ReuseShift 0 = E_{S^i}(sigma(x)) ^ sigma(x), both classes]", ok);
+	return ok;
+}
+
+// ---- known answers ----
+
+// Values this implementation computes, the same on aarch64 and on x86. Every
+// other check compares with the reference above, so a change made to both the
+// header's maps and the reference's field (kMitccrhSlot and kSlotElement) would
+// pass them while changing the bytes on the wire; it does not pass this one.
+static bool check_known_answers() {
+	const block S = makeBlock(0xdeadbeefULL, 0xcafebabeULL);
+	bool ok = true;
+	{
+		MITCCRH<> h;
+		h.setS(S);
+		block b[8];
+		for (int i = 0; i < 8; ++i) b[i] = makeBlock(0, (uint64_t)i + 1);
+		h.hash<8, 1>(b);
+		ok &= same(b[0], makeBlock(0x3551f76588c35179ULL, 0x2cf68b7b31301ed2ULL));
+		ok &= same(b[7], makeBlock(0x9175b83b598bc176ULL, 0x15a3e8d930d56e0cULL));
+	}
+	{
+		MITCCRH<> h;
+		h.setS(S);
+		block b[2] = {makeBlock(0, 0xAA), makeBlock(0, 0xBB)};
+		h.hash_cir<2, 1>(b);
+		ok &= same(b[1], makeBlock(0x126844ab00ab1ae5ULL, 0xd522ad7da9e39c67ULL));
+	}
+	{
+		MITCCRH<0> h;   // a key per gid: the block hashed at gid 0, then at gid 1
+		h.setS(S);
+		block b[1] = {makeBlock(0, 7)};
+		h.hash<1, 1>(b);
+		h.hash<1, 1>(b);
+		ok &= same(b[0], makeBlock(0x52911dcd94aa7c34ULL, 0x317e3c3d1116372eULL));
+	}
+	{
+		MITCCRHBulk<8> h;
+		h.setS(S);
+		h.renew_ks(40);
+		block b[4] = {makeBlock(0, 1), makeBlock(0, 2), makeBlock(0, 3), makeBlock(0, 4)};
+		h.hash_cir<4, 1>(b);
+		ok &= same(b[0], makeBlock(0xf2f281128bd07718ULL, 0xe24b1513592fab61ULL));
+		ok &= same(b[3], makeBlock(0x2cbffe0769ed3ae7ULL, 0x5517a47019f023c9ULL));
+	}
+	{
+		MITCCRH<> h;
+		h.setS(S);
+		h.set_delta(makeBlock(0x0123ULL, 0x4567ULL));
+		block x[2] = {makeBlock(0, 0xAA), makeBlock(0, 0xBB)}, h0[2], h1[2];
+		h.hash_pair<2>(h0, h1, x);
+		ok &= same(h0[0], makeBlock(0x0ab1e6e320bbc2bcULL, 0xbcda1124b78ef72aULL));
+		ok &= same(h1[1], makeBlock(0x2eac4e9b29c9f603ULL, 0xb15325f078b8a6f9ULL));
+	}
+	report("  [known answers (stream, ReuseShift 0, bulk, hash_pair)]", ok);
 	return ok;
 }
 
@@ -682,6 +744,70 @@ static bool check_pair_delta_kept_by_setS() {
 	return ok;
 }
 
+// The limit of the guarantee. The slot maps keep apart blocks that carry the
+// secret offset, not bare blocks: x at slot i and c_i2^-1(c_i(x)) at slot i2 reach
+// one cipher input, so their bare hashes are equal. With Delta added, the two
+// cipher inputs differ by (c_i ^ c_i2)(Delta), and the hashes must differ.
+static block slot_map_inv(block x, int j) {   // c_j^15 = 1, so c_j^14 = c_j^-1
+	for (int e = 0; e < 14; ++e) x = slot_map(x, j);
+	return x;
+}
+template <class Hash>
+static bool check_equalized_inputs(const char *name) {
+	block delta;
+	PRG().random_block(&delta, 1);
+	Hash mit;
+	mit.setS(makeBlock(0xe9a1ULL, 0x12edULL));
+	mit.set_delta(delta);
+	bool ok = true;
+	for (int i = 0; i < 8; ++i)
+		for (int i2 = 0; i2 < 8; ++i2) {
+			if (i == i2) continue;
+			block x[8], h0[8], h1[8];
+			PRG().random_block(x, 8);
+			x[i2] = slot_map_inv(slot_map(x[i], i), i2);   // one cipher input at both gids
+			mit.template hash_pair<8>(h0, h1, x);          // one bucket: lane k in slot k
+			ok &= same(h0[i], h0[i2]);
+			ok &= !same(h1[i], h1[i2]);
+		}
+	ostringstream os;
+	os << "  [" << name << " equalized: bare blocks meet, offset ones not]";
+	report(os.str(), ok);
+	return ok;
+}
+
+// MITCCRHBulk::hash_pair in place (h0 = x), with Delta set before setS, which
+// must keep it. From gid0, schedules of B gids: B = 2 from gid 1 runs uniform
+// schedules that start mid-bucket (slots 1, 3, 5) and one that straddles
+// ([7, 8]); B = 4 from gid 2 starts mid-bucket at slot 2 and straddles at
+// [6, 9]; B = 8 from gid 7 always straddles.
+template <int B>
+static bool check_bulk_pair_in_place(uint64_t gid0) {
+	const block S = makeBlock(0x1357ULL, 0x2468ULL);
+	block delta;
+	PRG().random_block(&delta, 1);
+	MITCCRHBulk<B, 3> mit;
+	mit.set_delta(delta);
+	mit.setS(S);
+	mit.renew_ks(gid0);
+	bool ok = same(mit.delta(), delta);
+	for (int call = 0; call < 24; ++call) {
+		block x[B], saved[B], h1[B];
+		PRG().random_block(x, B);
+		memcpy(saved, x, sizeof(x));
+		mit.template hash_pair<B>(x, h1, x);
+		for (int k = 0; k < B; ++k) {
+			const uint64_t g = gid0 + (uint64_t)(call * B + k);
+			ok &= same(x[k], ref_hash(saved[k], gid_key(S, g, 3), gid_slot(g, 3)));
+			ok &= same(h1[k], ref_hash(saved[k] ^ delta, gid_key(S, g, 3), gid_slot(g, 3)));
+		}
+	}
+	ostringstream os;
+	os << "  [MITCCRHBulk<" << B << "> hash_pair in place from gid " << gid0 << " = reference]";
+	report(os.str(), ok);
+	return ok;
+}
+
 // ---- MITCCRHBulk: the general form ----
 
 // hash<K, H> from an unaligned gid0 = 7 (RS > 0 exercises the
@@ -889,6 +1015,7 @@ static bool run_correctness() {
 	ok &= check_reuse_shift_0_is_gkwwy();
 	ok &= check_one_block_controls();
 	ok &= check_wide_controls();
+	ok &= check_known_answers();
 
 	cout << "=== correctness: MITCCRH (stream) ===\n";
 	ok &= check_stream_against_reference<1, 1, 3, 8, false>(40);
@@ -954,6 +1081,12 @@ static bool run_correctness() {
 	ok &= check_pair_matches_hash<MITCCRHBulk<8>, 8>("MITCCRHBulk", 7);
 	ok &= check_pair_matches_hash<MITCCRHBulk<8, 0>, 4>("MITCCRHBulk<8, 0>");
 	ok &= check_pair_delta_kept_by_setS();
+	ok &= check_equalized_inputs<MITCCRH<>>("MITCCRH");
+	ok &= check_equalized_inputs<MITCCRHBulk<8>>("MITCCRHBulk");
+	ok &= check_bulk_pair_in_place<2>(1);
+	ok &= check_bulk_pair_in_place<4>(2);
+	ok &= check_bulk_pair_in_place<8>(0);
+	ok &= check_bulk_pair_in_place<8>(7);
 
 	cout << "=== correctness: MITCCRHBulk ===\n";
 	ok &= check_bulk_next_gid();
