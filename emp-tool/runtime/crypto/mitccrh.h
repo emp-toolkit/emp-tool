@@ -38,6 +38,11 @@ namespace emp {
  * key schedule once per 8 gids. Multiplying the input by a field element is the
  * tweak of the second paper's one-call hash, used here inside each key bucket.
  *
+ * The guarantee is for blocks that carry the secret offset, which is how garbling
+ * and OT use the hash. Blocks hashed with no offset are not kept apart: x at gid i
+ * and c_j'^{-1}(c_j(x)) at gid i' of one bucket reach the same cipher input, as
+ * one block hashed twice under one tweak does.
+ *
  * The slot maps are not optional once keys are shared. Without a slot term the
  * gids of a bucket are one function, and a garbler that hashes one wire label
  * under two gates of a bucket (a wire fanning out into two ANDs, or AND(a, a))
@@ -239,9 +244,11 @@ struct AesMemSlotMapTile {
 	}
 };
 
-// Δ for hash_pair, and c_j(Δ) for every slot j. A vector of lanes in
-// consecutive slots loads its c_j(Δ) with one load, never split across cache
-// lines.
+// Δ for hash_pair, and c_j(Δ) for every slot j, 64-byte aligned. A vector of
+// lanes in consecutive slots loads its c_j(Δ) with one load; it stays in one
+// cache line when the run starts at a multiple of the vector width, as
+// MITCCRH's runs do, and may span two when a MITCCRHBulk schedule starts
+// mid-bucket.
 struct MitccrhDelta {
 	alignas(64) block slot[8] = {};
 	block delta = zero_block;
@@ -270,6 +277,8 @@ EMP_AES_TARGET_ATTR inline void mitccrh_pair_tiles(block *h0, block *h1, const b
 	constexpr int kEverySlot = (1 << (L::N - 1)) - 1;   // block j one slot after block j - 1
 	vec rk[11];
 	for (int r = 0; r < 11; ++r) rk[r] = L::broadcast(kk->rd_key[r]);
+	// Unrolled on every compiler: an iteration holds two cipher states, so the
+	// full unroll stays in registers, unlike a whole tile run (aes_tiles_src).
 #pragma GCC unroll 16
 	for (int v = 0; v < V; ++v) {
 		const int b0 = v * L::N;
@@ -351,9 +360,10 @@ class MITCCRH {
 
 public:
 	// Install the parties' shared random start point S and restart the stream
-	// at gid 0.
+	// at gid 0. Hashing before the first setS() stops the process.
 	void setS(block sin) {
 		start_point_ = sin;
+		start_set_ = true;
 		gid_ = 0;
 		bucket0_ = ~0ull;   // no key is scheduled under the new S
 	}
@@ -401,7 +411,8 @@ public:
 		consume<K, H, false>(out, in);
 	}
 
-	// Install Δ, the offset hash_pair hashes its input with; setS keeps it.
+	// Install Δ, the secret offset hash_pair hashes its input with. The hash
+	// keeps a copy of it, and setS keeps it.
 	void set_delta(block delta) { delta_.assign(delta); }
 
 	// The Δ that set_delta installed.
@@ -433,15 +444,18 @@ private:
 	// Keys of buckets bucket0_ .. bucket0_ + Ahead - 1.
 	AES_KEY scheduled_key_[Ahead];
 	// Zero only so a fresh object is never indeterminate. An unseeded object is
-	// not a keyed instance: setS() must install the parties' shared random S.
+	// not a keyed instance: setS() must install the parties' shared random S,
+	// and a hash before it stops at the first key schedule (start_set_).
 	block start_point_ = zero_block;
+	bool start_set_ = false;
 	// The first gid no hash has taken.
 	uint64_t gid_ = 0;
 	// First bucket scheduled_key_ covers; ~0 = none.
 	uint64_t bucket0_ = ~0ull;
 
 	// Take the next bit_ceil(K)-aligned run of K gids, scheduling its bucket's
-	// key if it is not scheduled yet, and return the run's first gid.
+	// key if it is not scheduled yet, and return the run's first gid. Every
+	// first hash after setS() schedules keys, so the setS() check lives here.
 	template<int K>
 	uint64_t take_run() {
 		constexpr uint64_t align = std::bit_ceil((uint64_t)K);
@@ -449,6 +463,7 @@ private:
 		gid_ = g0 + K;
 		const uint64_t bucket = g0 >> ReuseShift;
 		if (bucket < bucket0_ || bucket - bucket0_ >= (uint64_t)Ahead) {
+			expecting(start_set_, "MITCCRH: setS() was never called");
 			alignas(16) block keys[Ahead];
 			for (int i = 0; i < Ahead; ++i)
 				keys[i] = start_point_ ^ makeBlock(bucket + (uint64_t)i, 0);
@@ -507,9 +522,11 @@ public:
 	              "MITCCRHBulk: ReuseShift out of range (0 to 3: a bucket holds at most 8 gids, one per slot map)");
 
 	// Install the parties' shared random start point S and restart the gid
-	// stream at 0.
+	// stream at 0. Hashing, or renew_ks(), before the first setS() stops the
+	// process.
 	void setS(block sin) {
 		start_point_ = sin;
+		start_set_ = true;
 		gid_ = 0;
 		key_used_ = BatchSize;  // drop pre-scheduled keys; next hash re-keys under the new S
 		scheduled_bucket_ = ~0ull;
@@ -562,7 +579,8 @@ public:
 		consume<K, H, false>(out, in);
 	}
 
-	// As MITCCRH's: set_delta installs Δ (setS and renew_ks keep it), and
+	// As MITCCRH's: set_delta installs Δ, a secret the hash keeps a copy of
+	// (setS and renew_ks keep it), and
 	// hash_pair<K>(h0, h1, x) gives h0[k] = H(x[k]) and h1[k] = H(x[k] ^ Δ) at the
 	// K lanes hash<K, 2> would take. h0 may be x; otherwise x, h0 and h1 must not
 	// overlap.
@@ -602,8 +620,10 @@ private:
 	block keys_[BatchSize];
 	int key_used_ = BatchSize;
 	// Zero only so a fresh object is never indeterminate. An unseeded object is
-	// not a keyed instance: setS() must install the parties' shared random S.
+	// not a keyed instance: setS() must install the parties' shared random S,
+	// and renew_ks() stops if it has not (start_set_).
 	block start_point_ = zero_block;
+	bool start_set_ = false;
 	// First gid of the next schedule renew_ks() builds.
 	uint64_t gid_ = 0;
 	// Bucket the current schedule covers (ReuseShift > 0 only); ~0 = none.
@@ -612,8 +632,10 @@ private:
 	// gid lane_gid0_ + k, and that gid's slot map applies to its blocks.
 	uint64_t lane_gid0_ = 0;
 
-	// Schedule BatchSize lanes starting at gid_.
+	// Schedule BatchSize lanes starting at gid_. Every hash's first schedule
+	// comes through here, so the setS() check does too.
 	void renew_ks() {
+		expecting(start_set_, "MITCCRHBulk: setS() was never called");
 		lane_gid0_ = gid_;
 		if constexpr (ReuseShift == 0) {
 			for(int i = 0; i < BatchSize; ++i)

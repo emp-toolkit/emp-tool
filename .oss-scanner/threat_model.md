@@ -73,6 +73,12 @@ So untrusted input enters only from other parties:
      executing anything: bounds-checked reads, a cap on the wire count
      (`max_wires`), an exact size check, then `validate_program`
      (`ir/validate.h`).
+5. **Blocks another party chooses for an honest party to hash.** In OT
+   extension and IT-MAC protocols, a peer chooses or steers blocks that an
+   honest party hashes with `MITCCRH` under its secret offset Δ, for example an
+   OT receiver's correlated-OT strings. The hash must stay correlation robust
+   for such blocks (`runtime/crypto/mitccrh.h`): the tweaks that share a bucket
+   key must not hash chosen blocks alike once Δ is added.
 
 ## Security properties emp-tool must keep against other parties
 
