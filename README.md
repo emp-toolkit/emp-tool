@@ -278,17 +278,17 @@ gfmul(a, b, &c);                                 // c = a · b in GF(2^128)
 
 ### Elliptic curves
 
-`ECGroup` wraps an OpenSSL P-256 `EC_GROUP` + `BN_CTX`. P-256 is the only
-supported curve; the constructor takes a NID for source compatibility and
-rejects every value except `NID_X9_62_prime256v1`.
+`ECGroup` wraps an OpenSSL `EC_GROUP` + `BN_CTX`. The curve is P-384
+(`NID_secp384r1`) by default; the constructor also accepts P-256
+(`NID_X9_62_prime256v1`) and rejects every other value.
 `Scalar` and `Point` are the corresponding handles.
 
 ```cpp
-ECGroup G;                                       // P-256 by default
+ECGroup G;                                       // P-384 by default
 Scalar a = G.rand_scalar();                      // uniform in [1, order)
 Point P = G.mul_gen(a);                          // P = a · G_generator
 
-// Hash to curve, RFC 9380 §6 SSWU_RO_. Each protocol must pick its
+// Hash to curve, RFC 9380 §6 SSWU_RO_ (the curve's suite). Each protocol must pick its
 // own domain-separation tag (DST); there's no default — sharing a
 // DST across protocols defeats the point.
 const char dst[] = "my-protocol:v1";

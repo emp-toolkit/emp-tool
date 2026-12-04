@@ -399,10 +399,7 @@ static bool check_parse_party_sets_the_party() {
 }
 
 static bool same_scalar(const Scalar &a, const Scalar &b) {
-	unsigned char x[32], y[32];
-	a.to_bin_padded(x, sizeof(x));
-	b.to_bin_padded(y, sizeof(y));
-	return memcmp(x, y, sizeof(x)) == 0;
+	return BN_cmp(a.n(), b.n()) == 0;
 }
 
 static bool check_ec_scalar_follows_the_lane() {

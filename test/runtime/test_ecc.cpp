@@ -49,14 +49,15 @@ public:
 	size_t off_ = 0;
 };
 
-static string hex256(const BIGNUM *n) {
+// Lowercase hex of n, zero-padded to `bytes` bytes.
+static string hex_padded(const BIGNUM *n, size_t bytes) {
 	char *raw = BN_bn2hex(n);
 	expecting(raw != nullptr, "ECC test: BN_bn2hex");
 	string result(raw);
 	OPENSSL_free(raw);
 	for (char &c : result) c = (char)tolower((unsigned char)c);
-	while (result.size() > 64 && result[0] == '0') result.erase(0, 1);
-	while (result.size() < 64) result.insert(0, "0");
+	while (result.size() > 2 * bytes && result[0] == '0') result.erase(0, 1);
+	while (result.size() < 2 * bytes) result.insert(0, "0");
 	return result;
 }
 
@@ -66,34 +67,50 @@ static vector<unsigned char> enc(const Point &p) {
 	return out;
 }
 
-// RFC 9380 §5.3.1 expand_message_xmd with SHA-256 for the 96 bytes that
-// hash_to_field reads, written independently of ec.cpp's.
-static vector<unsigned char> xmd_sha256_96(const vector<unsigned char> &msg,
-                                           const vector<unsigned char> &dst) {
-	auto sha256 = [](const vector<unsigned char> &in) {
-		vector<unsigned char> out(32);
+// The RFC 9380 SSWU_RO_ suite of each supported curve: the XMD hash with its
+// output and input-block sizes, hash_to_field's L, and -Z.
+struct Suite {
+	const EVP_MD *md;
+	size_t b, s, L;
+	BN_ULONG minus_z;
+};
+static Suite suite_of(const ECGroup &G) {
+	if (G.curve_nid() == NID_secp384r1) return {EVP_sha384(), 48, 128, 72, 12};
+	expecting(G.curve_nid() == NID_X9_62_prime256v1, "ECC test: curve without a suite");
+	return {EVP_sha256(), 32, 64, 48, 10};
+}
+
+// RFC 9380 §5.3.1 expand_message_xmd for the 2·L bytes that hash_to_field
+// reads, written independently of ec.cpp's.
+static vector<unsigned char> xmd(const Suite &su, const vector<unsigned char> &msg,
+                                 const vector<unsigned char> &dst) {
+	auto hash = [&](const vector<unsigned char> &in) {
+		vector<unsigned char> out(su.b);
 		unsigned int len = 0;
 		expecting(EVP_Digest(in.data(), in.size(), out.data(), &len,
-		                     EVP_sha256(), nullptr) == 1 && len == 32,
+		                     su.md, nullptr) == 1 && len == su.b,
 		          "ECC test: EVP_Digest");
 		return out;
 	};
+	const size_t out_len = 2 * su.L;
 	vector<unsigned char> dst_prime = dst;
 	dst_prime.push_back((unsigned char)dst.size());
-	vector<unsigned char> in(64, 0);                       // Z_pad
+	vector<unsigned char> in(su.s, 0);                     // Z_pad
 	in.insert(in.end(), msg.begin(), msg.end());
-	in.insert(in.end(), {0, 96, 0});                       // I2OSP(96, 2) || 0x00
+	in.insert(in.end(), {(unsigned char)(out_len >> 8),    // I2OSP(out_len, 2) || 0x00
+	                     (unsigned char)(out_len & 0xff), 0});
 	in.insert(in.end(), dst_prime.begin(), dst_prime.end());
-	const vector<unsigned char> b0 = sha256(in);
-	vector<unsigned char> out, b(32, 0);
-	for (unsigned char i = 1; i <= 3; ++i) {               // b_i = H((b_0 ^ b_{i-1}) || i || DST')
-		in.assign(32, 0);
-		for (size_t j = 0; j < 32; ++j) in[j] = b0[j] ^ b[j];
+	const vector<unsigned char> b0 = hash(in);
+	vector<unsigned char> out, b(su.b, 0);
+	for (unsigned char i = 1; out.size() < out_len; ++i) { // b_i = H((b_0 ^ b_{i-1}) || i || DST')
+		in.assign(su.b, 0);
+		for (size_t j = 0; j < su.b; ++j) in[j] = b0[j] ^ b[j];
 		in.push_back(i);
 		in.insert(in.end(), dst_prime.begin(), dst_prime.end());
-		b = sha256(in);
+		b = hash(in);
 		out.insert(out.end(), b.begin(), b.end());
 	}
+	out.resize(out_len);
 	return out;
 }
 
@@ -168,22 +185,23 @@ static void sswu_two_roots(BIGNUM *x, BIGNUM *y, const BIGNUM *u,
 }
 
 // hash_to_point composed from the pieces above (RFC 9380 §3): hash to two
-// field elements, map each, add (P-256's cofactor is 1).
+// field elements, map each, add (the cofactor is 1).
 static Point hash_to_point_two_roots(ECGroup &G, const vector<unsigned char> &msg,
                                      const vector<unsigned char> &dst,
                                      BN_CTX *ctx, int &second) {
+	const Suite su = suite_of(G);
 	BN_CTX_start(ctx);
 	BIGNUM *p = BN_CTX_get(ctx), *A = BN_CTX_get(ctx), *B = BN_CTX_get(ctx);
 	BIGNUM *Z = BN_CTX_get(ctx), *u = BN_CTX_get(ctx);
 	BIGNUM *x = BN_CTX_get(ctx), *y = BN_CTX_get(ctx);
 	expecting(y != nullptr &&
 	              EC_GROUP_get_curve(G.ec_group(), p, A, B, ctx) == 1 &&
-	              BN_set_word(Z, 10) == 1 && BN_sub(Z, p, Z) == 1,
-	          "ECC test: P-256 constants");
-	const vector<unsigned char> uniform = xmd_sha256_96(msg, dst);
+	              BN_set_word(Z, su.minus_z) == 1 && BN_sub(Z, p, Z) == 1,
+	          "ECC test: SSWU constants");
+	const vector<unsigned char> uniform = xmd(su, msg, dst);
 	Point sum(&G);
 	for (int i = 0; i < 2; ++i) {
-		expecting(BN_bin2bn(uniform.data() + 48 * i, 48, u) != nullptr &&
+		expecting(BN_bin2bn(uniform.data() + su.L * i, (int)su.L, u) != nullptr &&
 		              BN_mod(u, u, p, ctx) == 1,
 		          "ECC test: hash_to_field");
 		sswu_two_roots(x, y, u, p, A, B, Z, ctx, second);
@@ -232,6 +250,12 @@ static bool check_h2c_two_roots(ECGroup &G) {
 int main() {
 	bool ok = true;
 	ECGroup G;
+	ECGroup G256(NID_X9_62_prime256v1);
+	bool default_is_p384 = G.curve_nid() == NID_secp384r1 &&
+	                       G.get_generator().size() == 97 &&
+	                       G256.get_generator().size() == 65;
+	cout << "default curve is P-384, P-256 selectable: " << default_is_p384 << endl;
+	ok = ok && default_is_p384;
 	bool unsupported_curve_rejected = dies([] {
 		ECGroup unsupported(NID_secp224r1);
 	});
@@ -350,10 +374,11 @@ int main() {
 		ok = ok && rejected;
 	}
 
-	// hash_to_point against RFC 9380 §J.1.1 P256_XMD:SHA-256_SSWU_RO_
-	// vectors (DST = "QUUX-V01-CS02-with-P256_XMD:SHA-256_SSWU_RO_").
+	// hash_to_point against the RFC 9380 vectors of each curve's suite:
+	// §J.1.1 P256_XMD:SHA-256_SSWU_RO_ and §J.2.1 P384_XMD:SHA-384_SSWU_RO_
+	// (DST = "QUUX-V01-CS02-with-<suite>").
 	struct H2C_Vec { const char *msg; const char *x_hex; const char *y_hex; };
-	H2C_Vec vecs[] = {
+	const H2C_Vec vecs256[] = {
 		{"",                 "2c15230b26dbc6fc9a37051158c95b79656e17a1a920b11394ca91c44247d3e4",
 		                         "8a7a74985cc5c776cdfe4b1f19884970453912e9d31528c060be9ab5c43e8415"},
 		{"abc",              "0bb8b87485551aa43ed54f009230450b492fead5f1cc91658775dac4a3388a0f",
@@ -361,8 +386,21 @@ int main() {
 		{"abcdef0123456789", "65038ac8f2b1def042a5df0b33b1f4eca6bff7cb0f9c6c1526811864e544ed80",
 		                         "cad44d40a656e7aff4002a8de287abc8ae0482b5ae825822bb870d6df9b56ca3"},
 	};
-	static constexpr const char kRFC9380DST[] =
+	const H2C_Vec vecs384[] = {
+		{"",
+		 "eb9fe1b4f4e14e7140803c1d99d0a93cd823d2b024040f9c067a8eca1f5a2eeac9ad604973527a356f3fa3aeff0e4d83",
+		 "0c21708cff382b7f4643c07b105c2eaec2cead93a917d825601e63c8f21f6abd9abc22c93c2bed6f235954b25048bb1a"},
+		{"abc",
+		 "e02fc1a5f44a7519419dd314e29863f30df55a514da2d655775a81d413003c4d4e7fd59af0826dfaad4200ac6f60abe1",
+		 "01f638d04d98677d65bef99aef1a12a70a4cbb9270ec55248c04530d8bc1f8f90f8a6a859a7c1f1ddccedf8f96d675f6"},
+		{"abcdef0123456789",
+		 "bdecc1c1d870624965f19505be50459d363c71a699a496ab672f9a5d6b78676400926fbceee6fcd1780fe86e62b2aa89",
+		 "57cf1f99b5ee00f3c201139b3bfe4dd30a653193778d89a0accc5e0f47e46e4e4b85a0595da29c9494c1814acafe183c"},
+	};
+	static constexpr const char kRFC9380DST256[] =
 		"QUUX-V01-CS02-with-P256_XMD:SHA-256_SSWU_RO_";
+	static constexpr const char kRFC9380DST[] =
+		"QUUX-V01-CS02-with-P384_XMD:SHA-384_SSWU_RO_";
 	bool empty_dst_rejected = dies([&] {
 		G.hash_to_point("abc", 3, "", 0);
 	});
@@ -374,18 +412,23 @@ int main() {
 	     << (empty_dst_rejected && long_dst_rejected) << endl;
 	ok = ok && empty_dst_rejected && long_dst_rejected;
 
+	struct H2C_Case { ECGroup *g; const H2C_Vec *v; size_t n; const char *dst; size_t field; };
+	const H2C_Case cases[] = {
+		{&G, vecs384, 3, kRFC9380DST, 48},
+		{&G256, vecs256, 3, kRFC9380DST256, 32},
+	};
 	ERR_clear_error();
-	for (const auto &v : vecs) {
-		Point P = G.hash_to_point(v.msg, strlen(v.msg),
-		                          kRFC9380DST, sizeof(kRFC9380DST) - 1);
+	for (const auto &c : cases) for (size_t i = 0; i < c.n; ++i) {
+		const H2C_Vec &v = c.v[i];
+		Point P = c.g->hash_to_point(v.msg, strlen(v.msg), c.dst, strlen(c.dst));
 		bool queue_clean = ERR_peek_error() == 0;
 		BIGNUM *xb = BN_new(), *yb = BN_new();
 		expecting(xb && yb, "ECC test: BN_new");
 		expecting(EC_POINT_get_affine_coordinates(
-		              G.ec_group(), P.point(), xb, yb, G.bn_ctx()) == 1,
+		              c.g->ec_group(), P.point(), xb, yb, c.g->bn_ctx()) == 1,
 		          "ECC test: EC_POINT_get_affine_coordinates");
-		bool match = hex256(xb) == v.x_hex && hex256(yb) == v.y_hex;
-		cout << "h2c \"" << v.msg << "\" coordinates/error queue: "
+		bool match = hex_padded(xb, c.field) == v.x_hex && hex_padded(yb, c.field) == v.y_hex;
+		cout << "h2c P-" << 8 * c.field << " \"" << v.msg << "\" coordinates/error queue: "
 		     << (match && queue_clean) << endl;
 		ok = ok && match && queue_clean;
 		BN_free(xb); BN_free(yb);
@@ -405,7 +448,7 @@ int main() {
 	ok = ok && sentinel_preserved;
 	ERR_clear_error();
 
-	bool h2c_two_roots = check_h2c_two_roots(G);
+	bool h2c_two_roots = check_h2c_two_roots(G) && check_h2c_two_roots(G256);
 	cout << "h2c == two-root SSWU oracle on random messages: " << h2c_two_roots << endl;
 	ok = ok && h2c_two_roots;
 

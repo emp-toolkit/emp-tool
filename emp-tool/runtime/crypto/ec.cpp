@@ -15,13 +15,62 @@ namespace emp {
 
 namespace {
 
-// RFC 9380 §5.3.1 — expand_message_xmd with SHA-256.
-inline void expand_message_xmd_sha256(
+// One RFC 9380 SSWU_RO_ suite: the expand_message_xmd hash with its output
+// and input-block sizes, the hash_to_field length L per field element, and
+// the SSWU constant Z = -minus_z (mod p) with sqrt(-Z) mod p, big-endian
+// (either root: the map's sgn0 step fixes the sign of y).
+struct H2CSuite {
+	const EVP_MD *md;
+	size_t b_in_bytes;
+	size_t s_in_bytes;
+	size_t L;
+	BN_ULONG minus_z;
+	const unsigned char *sqrt_minus_z;
+	size_t sqrt_minus_z_len;
+};
+
+constexpr size_t kMaxHashBytes = 48;      // SHA-384 output
+constexpr size_t kMaxHashBlock = 128;     // SHA-384 input block
+constexpr size_t kMaxFieldL = 72;         // L of the P-384 suite
+
+// P256_XMD:SHA-256_SSWU_RO_ (Z = -10, L = 48) and
+// P384_XMD:SHA-384_SSWU_RO_ (Z = -12, L = 72), RFC 9380 §8.2 and §8.3.
+// Adding a curve = a new branch here.
+const H2CSuite &h2c_suite_for_curve(int curve_nid) {
+	static constexpr unsigned char kSqrt10P256[32] = {
+		0xda, 0x53, 0x8e, 0x3b, 0xe1, 0xd8, 0x9b, 0x99,
+		0xc9, 0x78, 0xfc, 0x67, 0x51, 0x80, 0xaa, 0xb2,
+		0x7b, 0x8d, 0x1f, 0xf8, 0x4c, 0x55, 0xd5, 0xb6,
+		0x2c, 0xcd, 0x34, 0x27, 0xe4, 0x33, 0xc4, 0x7f,
+	};
+	static constexpr unsigned char kSqrt12P384[48] = {
+		0x2a, 0xcc, 0xb4, 0xa6, 0x56, 0xb0, 0x24, 0x9c,
+		0x71, 0xf0, 0x50, 0x0e, 0x83, 0xda, 0x2f, 0xdd,
+		0x7f, 0x98, 0xe3, 0x83, 0xd6, 0x8b, 0x53, 0x87,
+		0x1f, 0x87, 0x2f, 0xcb, 0x9c, 0xcb, 0x80, 0xc5,
+		0x3c, 0x0d, 0xe1, 0xf8, 0xa8, 0x0f, 0x7e, 0x19,
+		0x14, 0xe2, 0xec, 0x69, 0xf5, 0xa6, 0x26, 0xb3,
+	};
+	static const H2CSuite p256 = {EVP_sha256(), 32, 64, 48, 10,
+	                              kSqrt10P256, sizeof(kSqrt10P256)};
+	static const H2CSuite p384 = {EVP_sha384(), 48, 128, 72, 12,
+	                              kSqrt12P384, sizeof(kSqrt12P384)};
+	switch (curve_nid) {
+	case NID_X9_62_prime256v1: return p256;
+	case NID_secp384r1:        return p384;
+	default:
+		expecting(false, "hash_to_point: unsupported curve (no RFC 9380 suite)");
+	}
+	return p384;
+}
+
+// RFC 9380 §5.3.1 — expand_message_xmd with the suite's hash.
+inline void expand_message_xmd(const H2CSuite &suite,
 		unsigned char *out, size_t out_len,
 		const unsigned char *msg, size_t msg_len,
 		const unsigned char *dst, size_t dst_len) {
-	const size_t b_in_bytes = 32;     // SHA-256 output
-	const size_t s_in_bytes = 64;     // SHA-256 input block
+	const size_t b_in_bytes = suite.b_in_bytes;
+	const size_t s_in_bytes = suite.s_in_bytes;
 	expecting(out_len <= 65535 && dst_len <= 255, "H2C XMD len");
 
 	size_t ell = (out_len + b_in_bytes - 1) / b_in_bytes;
@@ -34,19 +83,19 @@ inline void expand_message_xmd_sha256(
 	dst_prime[dst_len] = (unsigned char)dst_len;
 	size_t dst_prime_len = dst_len + 1;
 
-	unsigned char z_pad[64] = {0};
+	unsigned char z_pad[kMaxHashBlock] = {0};
 	unsigned char l_i_b_str[2] = {
 		(unsigned char)(out_len >> 8), (unsigned char)(out_len & 0xff)
 	};
 	unsigned char zero = 0x00, one = 0x01;
 
-	unsigned char b0[32], bi[32], prev[32];
+	unsigned char b0[kMaxHashBytes], bi[kMaxHashBytes], prev[kMaxHashBytes];
 	unsigned int outlen = 0;
 	EVP_MD_CTX *md = EVP_MD_CTX_new();
 	expecting(md != nullptr, "H2C XMD: EVP_MD_CTX_new");
 
 	// b_0 = H(Z_pad || msg || l_i_b_str || 0x00 || DST_prime)
-	expecting(EVP_DigestInit_ex(md, EVP_sha256(), NULL) == 1
+	expecting(EVP_DigestInit_ex(md, suite.md, NULL) == 1
 	          && EVP_DigestUpdate(md, z_pad, s_in_bytes) == 1
 	          && EVP_DigestUpdate(md, msg, msg_len) == 1
 	          && EVP_DigestUpdate(md, l_i_b_str, 2) == 1
@@ -56,7 +105,7 @@ inline void expand_message_xmd_sha256(
 	          "H2C XMD: EVP_Digest* (b0)");
 
 	// b_1 = H(b_0 || 0x01 || DST_prime)
-	expecting(EVP_DigestInit_ex(md, EVP_sha256(), NULL) == 1
+	expecting(EVP_DigestInit_ex(md, suite.md, NULL) == 1
 	          && EVP_DigestUpdate(md, b0, b_in_bytes) == 1
 	          && EVP_DigestUpdate(md, &one, 1) == 1
 	          && EVP_DigestUpdate(md, dst_prime, dst_prime_len) == 1
@@ -68,10 +117,10 @@ inline void expand_message_xmd_sha256(
 
 	// b_i = H((b_0 XOR b_{i-1}) || I2OSP(i,1) || DST_prime), i=2..ell
 	for (size_t i = 2; i <= ell; i++) {
-		unsigned char tmp[32];
+		unsigned char tmp[kMaxHashBytes];
 		for (size_t j = 0; j < b_in_bytes; j++) tmp[j] = b0[j] ^ prev[j];
 		unsigned char ib = (unsigned char)i;
-		expecting(EVP_DigestInit_ex(md, EVP_sha256(), NULL) == 1
+		expecting(EVP_DigestInit_ex(md, suite.md, NULL) == 1
 		          && EVP_DigestUpdate(md, tmp, b_in_bytes) == 1
 		          && EVP_DigestUpdate(md, &ib, 1) == 1
 		          && EVP_DigestUpdate(md, dst_prime, dst_prime_len) == 1
@@ -85,26 +134,26 @@ inline void expand_message_xmd_sha256(
 	EVP_MD_CTX_free(md);
 }
 
-// RFC 9380 hash_to_field for P-256: count=2, L=48 (k=128 security).
-inline void hash_to_field_p256(BIGNUM *u0, BIGNUM *u1, const BIGNUM *p,
-		const unsigned char *msg, size_t msg_len,
+// RFC 9380 hash_to_field: count = 2, L bytes per element (the suite's L).
+inline void hash_to_field(const H2CSuite &suite, BIGNUM *u0, BIGNUM *u1,
+		const BIGNUM *p, const unsigned char *msg, size_t msg_len,
 		const unsigned char *dst, size_t dst_len, BN_CTX *ctx) {
-	const size_t L = 48;
-	unsigned char buf[2 * L];
-	expand_message_xmd_sha256(buf, sizeof(buf), msg, msg_len, dst, dst_len);
-	expecting(BN_bin2bn(buf, L, u0) != nullptr, "hash_to_field: BN_bin2bn u0");
+	const size_t L = suite.L;
+	unsigned char buf[2 * kMaxFieldL];
+	expand_message_xmd(suite, buf, 2 * L, msg, msg_len, dst, dst_len);
+	expecting(BN_bin2bn(buf, (int)L, u0) != nullptr, "hash_to_field: BN_bin2bn u0");
 	expecting(BN_mod(u0, u0, p, ctx) != 0, "hash_to_field: BN_mod u0");
-	expecting(BN_bin2bn(buf + L, L, u1) != nullptr, "hash_to_field: BN_bin2bn u1");
+	expecting(BN_bin2bn(buf + L, (int)L, u1) != nullptr, "hash_to_field: BN_bin2bn u1");
 	expecting(BN_mod(u1, u1, p, ctx) != 0, "hash_to_field: BN_mod u1");
 }
 
-// Simplified SWU for P-256, A=-3, Z=-10. RFC 9380 §6.6.2 non-optimized
-// version, with one modular exponentiation per map. Variable time: the input
-// is public.
+// Simplified SWU for P-256 and P-384 (A = -3, Z from the suite). RFC 9380
+// §6.6.2 non-optimized version, with one modular exponentiation per map.
+// Variable time: the input is public.
 //
-// p ≡ 3 (mod 4), so y = gx1^((p+1)/4) is a square root of gx1 when gx1 is a
-// square and of -gx1 when it is not (gx1 != 0: P-256 has no point of order
-// 2). In the second case the map takes x2 = t·x1 with t = Z·u^2, and for
+// Both primes are ≡ 3 (mod 4), so y = gx1^((p+1)/4) is a square root of gx1
+// when gx1 is a square and of -gx1 when it is not (gx1 != 0: neither curve
+// has a point of order 2). In the second case the map takes x2 = t·x1 with t = Z·u^2, and for
 // x1 = (-B/A)·(1 + 1/(t^2 + t)) the curve equation gives
 // gx2 = t^3·gx1, so y2 = sqrt(-Z)·t·u·y squares to
 // (-Z)·t^2·u^2·(-gx1) = t^3·gx1 = gx2. The exceptional x1 = B/(Z·A) has a
@@ -116,7 +165,7 @@ inline void hash_to_field_p256(BIGNUM *u0, BIGNUM *u1, const BIGNUM *p,
 // BN_mod_* failures (OOM on intermediate growth) leave the destination
 // BIGNUM in an indeterminate state — not null — so downstream reads
 // of garbage rather than crashing. Checked at every block boundary.
-inline void map_to_curve_sswu_p256(BIGNUM *x_out, BIGNUM *y_out,
+inline void map_to_curve_sswu(BIGNUM *x_out, BIGNUM *y_out,
 		const BIGNUM *u, const BIGNUM *p, const BIGNUM *A, const BIGNUM *B,
 		const BIGNUM *Z, const BIGNUM *sqrt_minus_z, const BIGNUM *sqrt_exp,
 		BN_CTX *ctx) {
@@ -191,32 +240,17 @@ inline void map_to_curve_sswu_p256(BIGNUM *x_out, BIGNUM *y_out,
 	BN_free(x1); BN_free(gx); BN_free(y);
 }
 
-// SSWU constants per curve, per RFC 9380 suite registry. Adding a curve =
-// a new branch here. P-256: Z = -10 (mod p); sqrt(-Z) = sqrt(10) mod p,
-// either root (the map's sgn0 step fixes the sign of y); and, as
+// The suite's SSWU constants as field elements: Z, sqrt(-Z), and, as
 // p ≡ 3 (mod 4), the square-root exponent (p+1)/4 = (p >> 2) + 1.
-void sswu_constants_for_curve(BIGNUM * z_out, BIGNUM * sqrt_minus_z_out,
-		BIGNUM * sqrt_exp_out, const BIGNUM * p, int curve_nid) {
-	switch (curve_nid) {
-	case NID_X9_62_prime256v1: {
-		static constexpr unsigned char kSqrt10[32] = {
-			0xda, 0x53, 0x8e, 0x3b, 0xe1, 0xd8, 0x9b, 0x99,
-			0xc9, 0x78, 0xfc, 0x67, 0x51, 0x80, 0xaa, 0xb2,
-			0x7b, 0x8d, 0x1f, 0xf8, 0x4c, 0x55, 0xd5, 0xb6,
-			0x2c, 0xcd, 0x34, 0x27, 0xe4, 0x33, 0xc4, 0x7f,
-		};
-		expecting(BN_set_word(z_out, 10) == 1 &&
-		              BN_sub(z_out, p, z_out) == 1 &&
-		              BN_bin2bn(kSqrt10, sizeof(kSqrt10), sqrt_minus_z_out) != nullptr &&
-		              BN_rshift(sqrt_exp_out, p, 2) == 1 &&
-		              BN_add_word(sqrt_exp_out, 1) == 1,
-		          "hash_to_point: derive P-256 SSWU constants");
-		return;
-	}
-	default:
-		expecting(false,
-		          "hash_to_point: unsupported curve (no SSWU Z table entry)");
-	}
+void sswu_constants(BIGNUM * z_out, BIGNUM * sqrt_minus_z_out,
+		BIGNUM * sqrt_exp_out, const BIGNUM * p, const H2CSuite & suite) {
+	expecting(BN_set_word(z_out, suite.minus_z) == 1 &&
+	              BN_sub(z_out, p, z_out) == 1 &&
+	              BN_bin2bn(suite.sqrt_minus_z, (int)suite.sqrt_minus_z_len,
+	                        sqrt_minus_z_out) != nullptr &&
+	              BN_rshift(sqrt_exp_out, p, 2) == 1 &&
+	              BN_add_word(sqrt_exp_out, 1) == 1,
+	          "hash_to_point: derive SSWU constants");
 }
 
 }  // namespace
@@ -382,9 +416,9 @@ void Point::from_bin(ECGroup * g, const unsigned char * buf, int64_t buf_len) {
 	// explicitly so it stays local and survives a backend change. Likewise
 	// reject the point at infinity, which oct2point accepts and the encoding
 	// check above already excludes: callers expect a usable group element.
-	// On a cofactor-1 curve (P-256, the only curve
-	// wired up) on-curve + non-identity implies prime-order subgroup
-	// membership, so no separate subgroup check is required.
+	// On a cofactor-1 curve (P-256 and P-384, the curves wired up)
+	// on-curve + non-identity implies prime-order subgroup membership, so
+	// no separate subgroup check is required.
 	expecting(EC_POINT_is_on_curve(group_->ec_group(), point_, group_->bn_ctx()) == 1,
 	          "Point::from_bin: point not on curve");
 	expecting(!EC_POINT_is_at_infinity(group_->ec_group(), point_),
@@ -428,12 +462,13 @@ bool Point::operator==(const Point & rhs) const {
 // ===== ECGroup =====
 
 ECGroup::ECGroup(int curve_nid) : curve_nid_(curve_nid) {
-	// Point deserialization relies on the supported curve having cofactor 1,
-	// and hash_to_point implements only the RFC 9380 P-256 suite. Keep the NID
-	// parameter for source compatibility, but do not create a partially
-	// supported group whose security invariants differ from P-256.
-	expecting(curve_nid == NID_X9_62_prime256v1,
-	          "ECGroup: only NID_X9_62_prime256v1 (P-256) is supported");
+	// Point deserialization relies on the supported curves having cofactor 1,
+	// and hash_to_point implements only the RFC 9380 P-256 and P-384 suites.
+	// Do not create a partially supported group whose security invariants
+	// differ from theirs.
+	expecting(curve_nid == NID_secp384r1 || curve_nid == NID_X9_62_prime256v1,
+	          "ECGroup: only NID_secp384r1 (P-384) and "
+	          "NID_X9_62_prime256v1 (P-256) are supported");
 	ec_group_ = EC_GROUP_new_by_curve_name(curve_nid);
 	expecting(ec_group_ != nullptr, "ECGroup: EC_GROUP_new_by_curve_name");
 	bn_ctx_ = BN_CTX_new();
@@ -471,8 +506,8 @@ Scalar ECGroup::rand_scalar() {
 	}
 	// Deterministic-mode build: deterministic uniform sample in [1, order_) via
 	// emp::PRG. Rejection sampling: draw n_bits-wide random bytes, retry if zero
-	// or ≥ order_. P-256's order is just under 2^256, so the per-iteration
-	// reject probability is ≪ 1.
+	// or ≥ order_. The order of each supported curve is just under a power
+	// of two, so the per-iteration reject probability is ≪ 1.
 	// One PRG per call, seeded from the caller's lane like any other: the
 	// scalar then depends only on that lane's program order, not on which
 	// thread ran earlier draws, as a PRG kept per thread would.
@@ -517,20 +552,21 @@ Point ECGroup::hash_to_point(const char * msg, int64_t length,
 	expecting(p && A && B && Z && sqrt_minus_z && sqrt_exp, "hash_to_point: BN_new");
 	expecting(EC_GROUP_get_curve(ec_group_, p, A, B, bn_ctx_) == 1,
 	          "hash_to_point: EC_GROUP_get_curve");
-	sswu_constants_for_curve(Z, sqrt_minus_z, sqrt_exp, p, curve_nid_);
+	const H2CSuite &suite = h2c_suite_for_curve(curve_nid_);
+	sswu_constants(Z, sqrt_minus_z, sqrt_exp, p, suite);
 
 	BIGNUM *u0 = BN_new(), *u1 = BN_new();
 	expecting(u0 && u1, "hash_to_point: BN_new");
-	hash_to_field_p256(u0, u1, p,
-	                   reinterpret_cast<const unsigned char*>(msg), (size_t)length,
-	                   reinterpret_cast<const unsigned char*>(dst), (size_t)dst_len,
-	                   bn_ctx_);
+	hash_to_field(suite, u0, u1, p,
+	              reinterpret_cast<const unsigned char*>(msg), (size_t)length,
+	              reinterpret_cast<const unsigned char*>(dst), (size_t)dst_len,
+	              bn_ctx_);
 
 	BIGNUM *x0 = BN_new(), *y0 = BN_new();
 	BIGNUM *x1 = BN_new(), *y1 = BN_new();
 	expecting(x0 && y0 && x1 && y1, "hash_to_point: BN_new");
-	map_to_curve_sswu_p256(x0, y0, u0, p, A, B, Z, sqrt_minus_z, sqrt_exp, bn_ctx_);
-	map_to_curve_sswu_p256(x1, y1, u1, p, A, B, Z, sqrt_minus_z, sqrt_exp, bn_ctx_);
+	map_to_curve_sswu(x0, y0, u0, p, A, B, Z, sqrt_minus_z, sqrt_exp, bn_ctx_);
+	map_to_curve_sswu(x1, y1, u1, p, A, B, Z, sqrt_minus_z, sqrt_exp, bn_ctx_);
 
 	EC_POINT *Q0 = EC_POINT_new(ec_group_);
 	EC_POINT *Q1 = EC_POINT_new(ec_group_);
@@ -541,7 +577,7 @@ Point ECGroup::hash_to_point(const char * msg, int64_t length,
 
 	expecting(EC_POINT_add(ec_group_, out.point_, Q0, Q1, bn_ctx_) != 0,
 	          "H2C ADD");
-	// P-256 cofactor h = 1 — clear_cofactor is identity, skip it.
+	// Cofactor h = 1 on both curves — clear_cofactor is identity, skip it.
 	expecting(EC_POINT_is_on_curve(ec_group_, out.point_, bn_ctx_) == 1,
 	          "H2C result not on curve");
 

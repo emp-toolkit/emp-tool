@@ -128,6 +128,12 @@ metadata is numeric (see the README's version guidance).
 - `MITCCRH` and `MITCCRHBulk` stop the process when they would hash before
   `setS` was ever called, which used to hash under the zero start point, the
   same keys in every such instance.
+- `ECGroup` defaults to P-384 (`NID_secp384r1`) instead of P-256, and
+  `hash_to_point` implements the P-384 suite of RFC 9380,
+  `P384_XMD:SHA-384_SSWU_RO_`, beside the P-256 one. Points are 97 bytes on
+  the wire instead of 65 and scalars 48 bytes instead of 32, so both parties
+  must be built with the same default. `ECGroup(NID_X9_62_prime256v1)` still
+  selects P-256.
 - Test mode is now deterministic mode, a name for what it does: randomness is
   predictable, not testing-specific. The CMake option is
   `EMP_DETERMINISTIC_MODE`, which the build also exports as a compile definition,

@@ -76,9 +76,9 @@ private:
 	friend class ECGroup;       // hash_to_point assigns point_ / group_ on lazy-init
 };
 
-// Wraps a P-256 EC_GROUP + BN_CTX + cached order. The constructor retains its
-// NID parameter for source compatibility but rejects every value except
-// NID_X9_62_prime256v1. Non-copyable, non-movable: it owns raw OpenSSL handles
+// Wraps an EC_GROUP + BN_CTX + cached order. The curve is P-384
+// (NID_secp384r1) by default; the constructor also accepts P-256
+// (NID_X9_62_prime256v1) and rejects every other value. Non-copyable, non-movable: it owns raw OpenSSL handles
 // and a scratch buffer that would multi-free.
 //
 // Not thread-safe: methods share one BN_CTX and one scratch buffer, so
@@ -87,7 +87,7 @@ private:
 // must not outlive it.
 class ECGroup {
 public:
-	explicit ECGroup(int curve_nid = NID_X9_62_prime256v1);
+	explicit ECGroup(int curve_nid = NID_secp384r1);
 	~ECGroup();
 	ECGroup(const ECGroup&)             = delete;
 	ECGroup& operator=(const ECGroup&)  = delete;
@@ -106,12 +106,12 @@ public:
 	Point mul_gen(const Scalar & m);
 
 	// Hash an arbitrary public byte string to a curve point per RFC 9380 §6
-	// using the SSWU_RO_ suite. This implementation uses variable-time field
+	// using the curve's SSWU_RO_ suite (P384_XMD:SHA-384 or P256_XMD:SHA-256). This implementation uses variable-time field
 	// arithmetic and must not be used with secret inputs. `dst` is the
 	// per-protocol domain-separation tag (RFC 9380 §3.1) and must contain
 	// 1..255 bytes. Pick one stable string per protocol; the canonical
 	// "QUUX-V01-CS02-with-<suite>" is only for validating against §J vectors.
-	// ECGroup construction guarantees P-256.
+	// ECGroup construction guarantees a curve with a suite.
 	Point hash_to_point(const char * msg, int64_t length,
 	                    const char * dst, int64_t dst_len);
 
@@ -126,7 +126,7 @@ private:
 	Scalar order_;
 	unsigned char * scratch_ = nullptr;
 	size_t scratch_size_ = 256;
-	int curve_nid_ = NID_X9_62_prime256v1;
+	int curve_nid_ = NID_secp384r1;
 };
 
 }  // namespace emp
