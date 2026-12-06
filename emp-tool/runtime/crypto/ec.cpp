@@ -589,19 +589,12 @@ Point ECGroup::hash_to_point(const char * msg, int64_t length,
 	return out;
 }
 
-#ifdef EMP_WITH_BLAKE3
 // Hash-ABI build-consistency marker (see runtime/crypto/hash.h): define the
 // symbol for the EMP_HASH_DEFAULT this emp-tool was built with. A consumer built
-// with a different default references a marker this build did not define and
-// fails to link, instead of silently mismatching Hash's layout.
+// with a different hash references a marker this build did not define and
+// fails to link, instead of silently mismatching the layout of Hash and of the
+// IOChannel Fiat-Shamir transcript.
 template <> const char HashAbiMarker<EMP_HASH_DEFAULT>::sym = 0;
-#endif
-
-// FS-variant layout marker (see hash.h): define the symbol for whether this
-// emp-tool build compiled the BLAKE3 alternative into the IOChannel FS state.
-// A consumer whose EMP_WITH_BLAKE3 disagrees references the other marker and
-// fails to link.
-template <> const char FsVariantAbiMarker<EMP_FS_VARIANT_HAS_BLAKE3>::sym = 0;
 
 // Deterministic-mode marker (see deterministic_mode.h): define the symbol for
 // whether this emp-tool build is a deterministic-mode build. A consumer built the

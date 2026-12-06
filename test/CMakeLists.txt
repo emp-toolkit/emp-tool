@@ -180,14 +180,10 @@ function(link_with_section_gc target)
 endfunction()
 add_test_case(runtime abi_guard_probes)     # positive (ABI_NEG_CASE undefined)
 link_with_section_gc(abi_guard_probes)
-set(_abi_neg_cases 1)
-set(_abi_neg_msg "DeterministicModeAbiMarker")   # 1 the other deterministic mode
-if(EMP_WITH_BLAKE3)
-    list(APPEND _abi_neg_cases 2 3)
-    list(APPEND _abi_neg_msg
-        "HashAbiMarker"                      # 2 the other default Hash backend
-        "FsVariantAbiMarker")                # 3 FS state without BLAKE3
-endif()
+set(_abi_neg_cases 1 2)
+set(_abi_neg_msg
+    "DeterministicModeAbiMarker"             # 1 the other deterministic mode
+    "HashAbiMarker")                         # 2 the other Hash backend
 if(EMP_HASH_BACKEND STREQUAL "blake3")
     set(_abi_other_hash sha256)
 else()

@@ -13,7 +13,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <variant>
 
 namespace emp {
 
@@ -22,11 +21,11 @@ namespace emp {
 // next_session_id); everything else (block / point / packed-bool helpers,
 // byte counters, optional Fiat-Shamir transcript) is inherited.
 //
-// Fiat-Shamir support: enable_fs<opt>(send_first) turns on two running
-// transcripts under the selected hash backend (default: the build's
-// Hash) — one absorbing every byte sent (direction self→peer), one
-// absorbing every byte received (peer→self). Exactly one party passes
-// true; both parties must select the same backend.
+// Fiat-Shamir support: enable_fs(send_first) turns on two running
+// transcripts under the build's Hash — one absorbing every byte sent
+// (direction self→peer), one absorbing every byte received (peer→self).
+// Exactly one party passes true; both parties' stacks must be built with
+// the same hash (CMake EMP_HASH_BACKEND).
 //
 // get_digest() returns the first block of H(d_AB ‖ d_BA), where d_AB
 // is the A→B wire digest and d_BA is the B→A digest. Both parties
@@ -163,26 +162,23 @@ public:
 	// Turn on Fiat-Shamir transcript hashing. `send_first` selects which
 	// of the two H(_‖H(_)) formulas this side computes, so both parties
 	// produce the same digest value — exactly one party should pass true.
-	// The hash backend is a template parameter (default = the build's
-	// EMP_FS_HASH_DEFAULT, settable stack-wide via CMake's EMP_FS_HASH
-	// and inherited by consuming libraries): choosing it here is an
-	// AGREEMENT with the peer — both parties' transcripts must use the
-	// same backend or every derived challenge diverges. Idempotent
-	// assert: calling twice is a bug.
-	template <HashOption opt = EMP_FS_HASH_DEFAULT>
+	// The transcripts use the build's Hash (CMake EMP_HASH_BACKEND,
+	// inherited by consuming libraries), so both parties' stacks must be
+	// built with the same hash or every derived challenge diverges.
+	// Idempotent assert: calling twice is a bug.
 	void enable_fs(bool send_first) {
 		if (fs_owner_ != nullptr) {
-			fs_owner_->template enable_fs<opt>(send_first);
+			fs_owner_->enable_fs(send_first);
 			return;
 		}
 		expecting(!fs_enabled(), "IOChannel::enable_fs: called twice");
 		fs_send_first_ = send_first;
-		fs_.template emplace<FsStateT<opt>>();
+		fs_.emplace();
 	}
 
 	bool fs_enabled() const {
 		if (fs_owner_ != nullptr) return fs_owner_->fs_enabled();
-		return !std::holds_alternative<std::monostate>(fs_);
+		return fs_.has_value();
 	}
 
 	// Per-direction transcript snapshots, intended for diagnostics
@@ -193,41 +189,31 @@ public:
 	block get_send_digest() {
 		if (fs_owner_ != nullptr) return fs_owner_->get_send_digest();
 		expecting(fs_enabled(), "IOChannel::get_send_digest: enable_fs first");
-		return fs_digest_([](auto& st, char* buf) {
-			st.send.digest(buf, /*reset_after=*/false);
-		});
+		return snapshot_block_(fs_->send);
 	}
 	block get_recv_digest() {
 		if (fs_owner_ != nullptr) return fs_owner_->get_recv_digest();
 		expecting(fs_enabled(), "IOChannel::get_recv_digest: enable_fs first");
-		return fs_digest_([](auto& st, char* buf) {
-			st.recv.digest(buf, /*reset_after=*/false);
-		});
+		return snapshot_block_(fs_->recv);
 	}
 
 	// Snapshot the running transcripts as one block (first 16 B of a
-	// 32-B digest under the enable_fs-selected backend). Does not reset
-	// — call repeatedly across protocol stages to derive sub-challenges.
-	// Asserts FS is on.
+	// 32-B Hash digest). Does not reset — call repeatedly across protocol
+	// stages to derive sub-challenges. Asserts FS is on.
 	//
 	// Output: H(d_AB ‖ d_BA)[0..16). Send-first side concatenates
 	// my_send first, the other side concatenates my_recv first.
 	block get_digest() {
 		if (fs_owner_ != nullptr) return fs_owner_->get_digest();
 		expecting(fs_enabled(), "IOChannel::get_digest: enable_fs first");
-		block out = zero_block;   // asserts guard FS-off; keep release defined
-		std::visit([&](auto& st) {
-			using St = std::decay_t<decltype(st)>;
-			if constexpr (!std::is_same_v<St, std::monostate>) {
-				constexpr int N = HashT<St::kOpt>::DIGEST_SIZE;   // 32
-				char buf[2 * N];
-				st.send.digest(buf + (fs_send_first_ ? 0 : N), /*reset_after=*/false);
-				st.recv.digest(buf + (fs_send_first_ ? N : 0), /*reset_after=*/false);
-				alignas(block) char out_buf[N];
-				HashT<St::kOpt>::hash_once(out_buf, buf, sizeof(buf));
-				std::memcpy(&out, out_buf, sizeof(block));
-			}
-		}, fs_);
+		constexpr int N = Hash::DIGEST_SIZE;   // 32
+		char buf[2 * N];
+		fs_->send.digest(buf + (fs_send_first_ ? 0 : N), /*reset_after=*/false);
+		fs_->recv.digest(buf + (fs_send_first_ ? N : 0), /*reset_after=*/false);
+		alignas(block) char out_buf[N];
+		Hash::hash_once(out_buf, buf, sizeof(buf));
+		block out;
+		std::memcpy(&out, out_buf, sizeof(block));
 		return out;
 	}
 
@@ -389,20 +375,16 @@ private:
 	enum class Dir { NONE, SEND, RECV };
 	Dir last_dir_ = Dir::NONE;
 
-	// Per-direction FS transcripts, statically parameterized on the hash
-	// backend chosen at enable_fs<opt>() time. Storage is a variant over
-	// the closed HashOption set, so no absorb or digest is a virtual call.
-	// The monostate alternative (index 0) = FS off (default). `send`
-	// absorbs my outgoing wire bytes, `recv` my incoming ones. HashT is
-	// non-copyable; the variant only requires emplace-construction.
-	// fs_send_first_ records the role-bool passed to enable_fs so
-	// get_digest produces a value matching the peer.
+	// Per-direction FS transcripts under the build's Hash; empty = FS off
+	// (default). `send` absorbs my outgoing wire bytes, `recv` my incoming
+	// ones. Hash is non-copyable; the optional only requires
+	// emplace-construction. fs_send_first_ records the role-bool passed to
+	// enable_fs so get_digest produces a value matching the peer.
 	//
 	// send_data and recv_data test fs_on_() and leave every FS step to the
 	// out-of-line send_fs_ / recv_fs_, so the FS-off path is the counters, one
-	// branch and the transport call. (std::visit can dispatch through a table
-	// of function pointers, an indirect call on every transfer.)
-	bool fs_on_() const { return fs_.index() != 0; }
+	// branch and the transport call.
+	bool fs_on_() const { return fs_.has_value(); }
 
 	// With FS on, send_fs_ / recv_fs_ absorb and move a transfer in pieces of
 	// at most kFsPieceBytes within the one call: a send hands each piece to
@@ -421,11 +403,7 @@ private:
 	void send_fs_(const char *data, int64_t nbyte) {
 		while (nbyte > 0) {
 			const int64_t n = nbyte < kFsPieceBytes ? nbyte : kFsPieceBytes;
-			std::visit([&](auto& st) {
-				using St = std::decay_t<decltype(st)>;
-				if constexpr (!std::is_same_v<St, std::monostate>)
-					st.send.put(data, n);
-			}, fs_);
+			fs_->send.put(data, n);
 			send_data_internal(data, n);
 			data += n;
 			nbyte -= n;
@@ -439,50 +417,28 @@ private:
 		while (nbyte > 0) {
 			const int64_t n = nbyte < kFsPieceBytes ? nbyte : kFsPieceBytes;
 			recv_data_internal(data, n);
-			std::visit([&](auto& st) {
-				using St = std::decay_t<decltype(st)>;
-				if constexpr (!std::is_same_v<St, std::monostate>)
-					st.recv.put(data, n);
-			}, fs_);
+			fs_->recv.put(data, n);
 			data += n;
 			nbyte -= n;
 		}
 	}
 
-	// Shared body for the per-direction snapshot getters: run `fn` on the
-	// active FS state to fill a 32-B digest, return its first 16 B.
-	template <class Fn>
-	block fs_digest_(Fn&& fn) {
-		block out = zero_block;   // asserts guard FS-off; keep release defined
-		std::visit([&](auto& st) {
-			using St = std::decay_t<decltype(st)>;
-			if constexpr (!std::is_same_v<St, std::monostate>) {
-				char buf[HashT<St::kOpt>::DIGEST_SIZE];
-				fn(st, buf);
-				std::memcpy(&out, buf, sizeof(block));
-			}
-		}, fs_);
+	// Shared body for the per-direction snapshot getters: the first 16 B of
+	// one running transcript's 32-B digest, which leaves the transcript
+	// running.
+	static block snapshot_block_(Hash &h) {
+		char buf[Hash::DIGEST_SIZE];
+		h.digest(buf, /*reset_after=*/false);
+		block out;
+		std::memcpy(&out, buf, sizeof(block));
 		return out;
 	}
 
-	template <HashOption opt>
-	struct FsStateT {
-		static constexpr HashOption kOpt = opt;
-		HashT<opt> send;
-		HashT<opt> recv;
+	struct FsState {
+		Hash send;
+		Hash recv;
 	};
-#ifdef EMP_WITH_BLAKE3
-	using FsState = std::variant<std::monostate,
-	                             FsStateT<HashOption::sha256>,
-	                             FsStateT<HashOption::blake3>>;
-#else
-	using FsState = std::variant<std::monostate,
-	                             FsStateT<HashOption::sha256>>;
-#endif
-	static_assert(std::is_same_v<std::variant_alternative_t<0, FsState>,
-	                             std::monostate>,
-	              "fs_on_() reads alternative 0 as FS off");
-	FsState fs_;
+	std::optional<FsState> fs_;
 	bool fs_send_first_ = false;
 	// The channel whose transcript enable_fs, fs_enabled and the digests act
 	// on when use_transcript_of named one; null for this channel's own. A

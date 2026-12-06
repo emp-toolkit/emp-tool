@@ -4,7 +4,7 @@
 # license/manifest payload is present. Proves the tagged package is consumable.
 #
 #   run.sh <source-dir> [cmake-configure-args...]
-# Configure args (e.g. -DCMAKE_PREFIX_PATH=..., -DEMP_WITH_BLAKE3=ON) are passed
+# Configure args (e.g. -DCMAKE_PREFIX_PATH=..., -DEMP_HASH_BACKEND=blake3) are passed
 # through to emp-tool's configure so the caller controls backend/deps.
 set -euo pipefail
 

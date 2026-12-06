@@ -16,7 +16,6 @@ jobs:
             shared: OFF
             native: OFF
             hash: sha256
-            fs_hash: default
           - name: Ubuntu GCC Release portable
             os: ubuntu-latest
             cc: gcc
@@ -25,7 +24,6 @@ jobs:
             shared: OFF
             native: OFF
             hash: sha256
-            fs_hash: default
           - name: Ubuntu Clang shared BLAKE3
             os: ubuntu-latest
             cc: clang
@@ -34,16 +32,6 @@ jobs:
             shared: ON
             native: OFF
             hash: blake3
-            fs_hash: default
-          - name: Ubuntu GCC split hash policy
-            os: ubuntu-latest
-            cc: gcc
-            cxx: g++
-            build_type: Release
-            shared: OFF
-            native: OFF
-            hash: sha256
-            fs_hash: blake3
           - name: Ubuntu GCC Debug deterministic mode
             os: ubuntu-latest
             cc: gcc
@@ -52,7 +40,6 @@ jobs:
             shared: OFF
             native: OFF
             hash: sha256
-            fs_hash: default
             deterministic: ON
           - name: Ubuntu GCC native ISA
             os: ubuntu-latest
@@ -62,7 +49,6 @@ jobs:
             shared: OFF
             native: ON
             hash: sha256
-            fs_hash: default
           - name: Ubuntu arm64 GCC portable
             os: ubuntu-24.04-arm
             cc: gcc
@@ -71,7 +57,6 @@ jobs:
             shared: OFF
             native: OFF
             hash: sha256
-            fs_hash: default
           - name: Ubuntu arm64 GCC native ISA
             os: ubuntu-24.04-arm
             cc: gcc
@@ -80,7 +65,6 @@ jobs:
             shared: OFF
             native: ON
             hash: sha256
-            fs_hash: default
           - name: macOS AppleClang portable
             os: macos-latest
             cc: clang
@@ -89,7 +73,6 @@ jobs:
             shared: OFF
             native: OFF
             hash: sha256
-            fs_hash: default
           - name: macOS AppleClang native ISA
             os: macos-latest
             cc: clang
@@ -98,7 +81,6 @@ jobs:
             shared: OFF
             native: ON
             hash: sha256
-            fs_hash: default
           - name: macOS AppleClang OpenSSL 4
             os: macos-latest
             cc: clang
@@ -107,7 +89,6 @@ jobs:
             shared: OFF
             native: OFF
             hash: sha256
-            fs_hash: default
             openssl: openssl@4
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -129,7 +110,6 @@ jobs:
           -DBUILD_SHARED_LIBS=${{ matrix.shared }}
           -DEMP_TOOL_NATIVE_ARCH=${{ matrix.native }}
           -DEMP_HASH_BACKEND=${{ matrix.hash }}
-          -DEMP_FS_HASH=${{ matrix.fs_hash }}
           -DEMP_DETERMINISTIC_MODE=${{ matrix.deterministic || 'OFF' }}
       # A bare --parallel runs make -j with no limit: every translation unit
       # compiles at once and the GCC jobs run the runner out of memory.
@@ -190,7 +170,7 @@ jobs:
           - name: static SHA-256
             args: ""
           - name: shared BLAKE3
-            args: "-DBUILD_SHARED_LIBS=ON -DEMP_WITH_BLAKE3=ON -DEMP_HASH_BACKEND=blake3"
+            args: "-DBUILD_SHARED_LIBS=ON -DEMP_HASH_BACKEND=blake3"
     steps:
       - uses: actions/checkout@v6
       - name: Install emp-tool, then build + run a find_package consumer

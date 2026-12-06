@@ -47,28 +47,18 @@ option(EMP_TOOL_BUILD_TOOLS       "Build emp-tool command-line tools"   ${PROJEC
 option(EMP_TOOL_INSTALL           "Generate install / export rules"    ${PROJECT_IS_TOP_LEVEL})
 option(EMP_TOOL_NATIVE_ARCH       "Build for the host CPU (-march=native/-mcpu=native). OFF produces a portable baseline binary." ON)
 
-# Hash backend for emp::Hash (runtime/crypto/hash.h). sha256 = OpenSSL (default);
-# blake3 = vendored BLAKE3 (third_party/blake3), faster per byte. Selecting
-# blake3 changes the Fiat-Shamir / commitment transcript, so it is a protocol-wide
-# choice inherited by every consumer that links this emp-tool build.
-set(EMP_HASH_BACKEND "sha256" CACHE STRING "Default emp::Hash backend: sha256 or blake3")
+# The hash behind emp::Hash (runtime/crypto/hash.h), and so behind commitments,
+# RO's block and digest outputs and the IOChannel Fiat-Shamir transcript.
+# Hashing to a curve (RO::squeeze_point) keeps the curve's RFC 9380 suite.
+# sha256 = OpenSSL (default); blake3 = vendored BLAKE3 (third_party/blake3),
+# faster per byte and compiled in only when selected. The choice changes every
+# transcript and propagates PUBLIC to every consumer that links this emp-tool
+# build, so both parties' stacks must be built with the same value.
+set(EMP_HASH_BACKEND "sha256" CACHE STRING "emp::Hash backend: sha256 or blake3")
 set_property(CACHE EMP_HASH_BACKEND PROPERTY STRINGS sha256 blake3)
 if(NOT EMP_HASH_BACKEND MATCHES "^(sha256|blake3)$")
     message(FATAL_ERROR
         "EMP_HASH_BACKEND must be sha256 or blake3 (got '${EMP_HASH_BACKEND}')")
-endif()
-option(EMP_WITH_BLAKE3 "Build the vendored BLAKE3 backend so HashT<HashOption::blake3> is available (auto-on when EMP_HASH_BACKEND=blake3 or EMP_FS_HASH=blake3)." OFF)
-
-# Fiat-Shamir transcript hash (io_channel.h enable_fs default), selectable
-# independently of EMP_HASH_BACKEND: "default" follows it; "sha256"/"blake3"
-# pin the FS transcript while commitments/RO/garbling keep using emp::Hash.
-# Propagates PUBLIC to every consumer — an AGREEMENT-class
-# choice: both parties' stacks must be built with the same value.
-set(EMP_FS_HASH "default" CACHE STRING
-    "Fiat-Shamir transcript hash: default (= EMP_HASH_BACKEND), sha256, or blake3")
-set_property(CACHE EMP_FS_HASH PROPERTY STRINGS default sha256 blake3)
-if(NOT EMP_FS_HASH MATCHES "^(default|sha256|blake3)$")
-    message(FATAL_ERROR "EMP_FS_HASH must be default, sha256, or blake3 (got '${EMP_FS_HASH}')")
 endif()
 
 # Deterministic mode (runtime/core/deterministic_mode.h, docs/deterministic_mode.md):
@@ -207,16 +197,15 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64|AMD64)")
 endif()
 
 # ---------------------------------------------------------------------
-# Optional BLAKE3 hash backend (vendored, third_party/blake3). Compiled straight
-# into libemp-tool with per-file ISA flags, so the objects plus the PUBLIC
-# include dir + EMP_WITH_BLAKE3 define propagate through emp-tool's exported
-# target — consumers inherit BLAKE3 with no extra dependency to resolve.
-# Vendored C is built with -w (its warnings are not ours to fix).
+# BLAKE3 hash backend (vendored, third_party/blake3), built only for
+# EMP_HASH_BACKEND=blake3. Compiled straight into libemp-tool with per-file ISA
+# flags, so the objects plus the PUBLIC include dir + EMP_WITH_BLAKE3 define
+# propagate through emp-tool's exported target — consumers inherit BLAKE3 with
+# no extra dependency to resolve. hash.h makes BLAKE3 the default Hash when
+# EMP_WITH_BLAKE3 is defined. Vendored C is built with -w (its warnings are not
+# ours to fix).
 # ---------------------------------------------------------------------
-if(EMP_HASH_BACKEND STREQUAL "blake3" OR EMP_FS_HASH STREQUAL "blake3")
-    set(EMP_WITH_BLAKE3 ON)
-endif()
-if(EMP_WITH_BLAKE3)
+if(EMP_HASH_BACKEND STREQUAL "blake3")
     set(_b3 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/blake3)
     set(_b3_core ${_b3}/blake3.c ${_b3}/blake3_dispatch.c ${_b3}/blake3_portable.c)
     target_sources(emp-tool PRIVATE ${_b3_core})
@@ -241,16 +230,6 @@ if(EMP_WITH_BLAKE3)
         $<BUILD_INTERFACE:${_b3}>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/emp-tool/third_party/blake3>)
     target_compile_definitions(emp-tool PUBLIC EMP_WITH_BLAKE3)
-    if(EMP_HASH_BACKEND STREQUAL "blake3")
-        target_compile_definitions(emp-tool PUBLIC EMP_HASH_DEFAULT=::emp::HashOption::blake3)
-    endif()
-endif()
-if(EMP_FS_HASH STREQUAL "blake3")
-    target_compile_definitions(emp-tool PUBLIC EMP_FS_HASH_DEFAULT=::emp::HashOption::blake3)
-elseif(EMP_FS_HASH STREQUAL "sha256")
-    # Explicit pin (only meaningful when EMP_HASH_BACKEND=blake3 would
-    # otherwise drag the FS default along with it).
-    target_compile_definitions(emp-tool PUBLIC EMP_FS_HASH_DEFAULT=::emp::HashOption::sha256)
 endif()
 if(EMP_DETERMINISTIC_MODE)
     # EMP_TEST_MODE, the old name, too, for consumers that still test for it.
@@ -303,7 +282,7 @@ if(EMP_TOOL_INSTALL)
 
     # Vendored BLAKE3 public header (only its API is needed by consumers; the
     # .c backends are already compiled into libemp-tool).
-    if(EMP_WITH_BLAKE3)
+    if(EMP_HASH_BACKEND STREQUAL "blake3")
         install(FILES third_party/blake3/blake3.h
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/emp-tool/third_party/blake3)
         install(FILES

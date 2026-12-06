@@ -11,11 +11,13 @@
 #include <limits>
 #include <type_traits>
 
-// One Hash templated on the algorithm. Default is OpenSSL SHA-256 (production);
-// a build opts into the vendored BLAKE3 (third_party/blake3) with
-// -DEMP_WITH_BLAKE3 and, to flip the default, -DEMP_HASH_DEFAULT.
-// Switching the algorithm changes the Fiat-Shamir / commitment transcript, so
+// One Hash templated on the algorithm, which the build picks for the whole
+// stack (CMake EMP_HASH_BACKEND): OpenSSL SHA-256 by default, or the vendored
+// BLAKE3 (third_party/blake3), which -DEMP_WITH_BLAKE3 compiles in and makes
+// the default. Hash serves commitments, RO's block and digest outputs and the
+// IOChannel Fiat-Shamir transcript, so switching it changes every transcript:
 // it is a protocol-wide choice inherited by every consumer of this build.
+// Hashing to a curve (ECGroup::hash_to_point) keeps its RFC 9380 suite's hash.
 #ifdef EMP_WITH_BLAKE3
   #include "blake3.h"
 #endif
@@ -25,47 +27,22 @@ namespace emp {
 enum class HashOption { sha256, blake3 };
 
 #ifndef EMP_HASH_DEFAULT
+#ifdef EMP_WITH_BLAKE3
+#define EMP_HASH_DEFAULT ::emp::HashOption::blake3
+#else
 #define EMP_HASH_DEFAULT ::emp::HashOption::sha256
 #endif
-
-// Default backend for the IOChannel Fiat-Shamir transcript (enable_fs's
-// template default), selectable per build independently of the global
-// Hash: CMake's EMP_FS_HASH sets this PUBLIC on emp-tool, so consumers
-// inherit it with no code change. Falls back to the global default.
-// Both parties of a protocol must agree (it changes every FS
-// challenge); commitments / RO / garbling under Hash are unaffected.
-#ifndef EMP_FS_HASH_DEFAULT
-#define EMP_FS_HASH_DEFAULT EMP_HASH_DEFAULT
 #endif
 
-// The FS transcript state in io_channel.h is a variant whose set of
-// alternatives — hence IOChannel's layout — depends on EMP_WITH_BLAKE3.
-// Guard that layout the same way HashAbiMarker guards Hash's: libraries
-// linked together must agree on whether BLAKE3 is compiled in, or the
-// build fails with an undefined-marker link error instead of silently
-// corrupting channel objects passed across the boundary.
-#ifdef EMP_WITH_BLAKE3
-#define EMP_FS_VARIANT_HAS_BLAKE3 true
-#else
-#define EMP_FS_VARIANT_HAS_BLAKE3 false
-#endif
-template <bool> struct FsVariantAbiMarker { static const char sym; };
-template <> const char FsVariantAbiMarker<EMP_FS_VARIANT_HAS_BLAKE3>::sym;
-namespace detail {
-EMP_ABI_GUARD(emp_fs_variant_abi_guard,
-              FsVariantAbiMarker<EMP_FS_VARIANT_HAS_BLAKE3>::sym);
-}
-
-#ifdef EMP_WITH_BLAKE3
-// Build-consistency backstop. With both algorithms compiled in, every library
-// linked together MUST agree on EMP_HASH_DEFAULT: the default Hash's layout
-// differs by algorithm (EVP_MD_CTX* vs blake3_hasher) and its objects cross
-// library boundaries (the IOChannel Fiat-Shamir Hash). The CMake
-// build guarantees agreement — consumers inherit the define from emp-tool's
-// exported interface — so this only fires on a hand-mismatched or stale-lib build,
-// turning it into a link error ("undefined reference to emp::HashAbiMarker<...>")
-// instead of a silent Hash-layout corruption. libemp-tool defines the marker for
-// the option it was built with; every TU references the marker for its own.
+// Build-consistency backstop. Every library linked together MUST agree on
+// EMP_HASH_DEFAULT: the default Hash's layout differs by algorithm
+// (EVP_MD_CTX* vs blake3_hasher), and its objects cross library boundaries,
+// among them the IOChannel Fiat-Shamir transcript. The CMake build guarantees
+// agreement — consumers inherit the define from emp-tool's exported interface
+// — so this only fires on a hand-mismatched or stale-lib build, turning it
+// into a link error ("undefined reference to emp::HashAbiMarker<...>") instead
+// of a silent Hash-layout corruption. libemp-tool defines the marker for the
+// option it was built with; every TU references the marker for its own.
 template <HashOption> struct HashAbiMarker { static const char sym; };
 // Declare (not define) the built default's specialization before the guard
 // below takes its address: without this declaration, the explicit
@@ -77,7 +54,6 @@ template <> const char HashAbiMarker<EMP_HASH_DEFAULT>::sym;
 namespace detail {
 EMP_ABI_GUARD(emp_hash_abi_guard, HashAbiMarker<EMP_HASH_DEFAULT>::sym);
 }
-#endif
 
 template <HashOption opt = EMP_HASH_DEFAULT>
 class HashT { public:
@@ -85,7 +61,7 @@ class HashT { public:
 	using state_t = std::conditional_t<opt == HashOption::blake3, blake3_hasher, EVP_MD_CTX*>;
 #else
 	static_assert(opt == HashOption::sha256,
-	              "rebuild with -DEMP_WITH_BLAKE3 to use HashOption::blake3");
+	              "HashOption::blake3 needs a BLAKE3 build (CMake EMP_HASH_BACKEND=blake3)");
 	using state_t = EVP_MD_CTX*;
 #endif
 	static const int DIGEST_SIZE = 32;
@@ -229,8 +205,9 @@ private:
 	}
 };
 
-// Default-algorithm alias: `Hash` is the build's default (EMP_HASH_DEFAULT);
-// a site that wants to pin an algorithm names HashT<HashOption::blake3>.
+// Default-algorithm alias: `Hash` is the build's hash (EMP_HASH_DEFAULT). A
+// site that must use SHA-256 whatever the build names HashT<HashOption::sha256>,
+// which every build has; HashOption::blake3 exists only in a BLAKE3 build.
 using Hash = HashT<>;
 
 }

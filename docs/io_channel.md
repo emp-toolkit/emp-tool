@@ -68,14 +68,14 @@ threaded consumer, build with `-fsanitize=thread`.
 The `IOChannel` base can keep two running hash transcripts — one over
 every byte sent, one over every byte received — for deriving
 Fiat–Shamir challenges from the wire. Off by default;
-`enable_fs<opt>(send_first)` turns it on.
+`enable_fs(send_first)` turns it on.
 
-Cross-party contract: both parties MUST select the same backend `opt`
-(default `EMP_FS_HASH_DEFAULT`, set stack-wide via CMake `EMP_FS_HASH`)
-or every derived challenge diverges. Exactly one party passes
-`send_first=true` — it fixes the concatenation order so both ends
-compute the same digest. `enable_fs` is single-shot: calling it twice
-asserts.
+Cross-party contract: the transcripts use the build's `Hash` (CMake
+`EMP_HASH_BACKEND`, inherited stack-wide), so both parties MUST build
+with the same hash or every derived challenge diverges. Exactly one
+party passes `send_first=true` — it fixes the concatenation order so
+both ends compute the same digest. `enable_fs` is single-shot: calling
+it twice asserts.
 
 `get_digest()` returns the first 16 B of `H(d_AB ‖ d_BA)` over both
 directions and is non-destructive (call it repeatedly to derive

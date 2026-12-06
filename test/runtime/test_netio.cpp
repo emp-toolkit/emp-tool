@@ -755,7 +755,6 @@ static vector<Phase> schedule() {
 template <typename IO>
 static void run_mixed_stream(IO *io, int party, const char *tag) {
 	using namespace mixed;
-	using FsHash = HashT<EMP_FS_HASH_DEFAULT>;
 	const vector<Phase> phases = schedule();
 	// The two directions' byte streams, the same on both ends:
 	// [0] = ALICE to BOB, [1] = BOB to ALICE.
@@ -816,13 +815,13 @@ static void run_mixed_stream(IO *io, int party, const char *tag) {
 		expecting(ch->flushes_count == flushes,
 		          "NetIO test: mixed-size stream flush count is off");
 		if (!fs) continue;
-		char digest[2][FsHash::DIGEST_SIZE];
-		char both[2 * FsHash::DIGEST_SIZE], digest_both[FsHash::DIGEST_SIZE];
+		char digest[2][Hash::DIGEST_SIZE];
+		char both[2 * Hash::DIGEST_SIZE], digest_both[Hash::DIGEST_SIZE];
 		for (int k = 0; k < 2; ++k)
-			FsHash::hash_once(digest[k], stream[k].data(), total[k]);
-		std::memcpy(both, digest[0], FsHash::DIGEST_SIZE);
-		std::memcpy(both + FsHash::DIGEST_SIZE, digest[1], FsHash::DIGEST_SIZE);
-		FsHash::hash_once(digest_both, both, sizeof(both));
+			Hash::hash_once(digest[k], stream[k].data(), total[k]);
+		std::memcpy(both, digest[0], Hash::DIGEST_SIZE);
+		std::memcpy(both + Hash::DIGEST_SIZE, digest[1], Hash::DIGEST_SIZE);
+		Hash::hash_once(digest_both, both, sizeof(both));
 		block want[2], want_both;
 		std::memcpy(&want[0], digest[0], sizeof(block));
 		std::memcpy(&want[1], digest[1], sizeof(block));

@@ -317,7 +317,6 @@ private:
 // message; and each end's transcripts must equal one-shot hashes of the bytes
 // each direction carried.
 static bool check_large_transfer_transcript() {
-	using FsHash = HashT<EMP_FS_HASH_DEFAULT>;
 	static constexpr int64_t P = 256 * 1024;
 	const int64_t sizes[] = {1, P - 1, P, P + 1, 3 * P + 7, int64_t{1} << 20, 5, 2 * P};
 	// The transport calls one message takes: one up to P bytes or with FS off,
@@ -374,13 +373,13 @@ static bool check_large_transfer_transcript() {
 		ok &= b.send_counter == sent_ba.size() && a.recv_counter == sent_ba.size();
 		ok &= a.rounds == a_rounds && b.rounds == b_rounds;
 		if (!fs) continue;
-		char d_ab[FsHash::DIGEST_SIZE], d_ba[FsHash::DIGEST_SIZE];
-		char both[2 * FsHash::DIGEST_SIZE], d_both[FsHash::DIGEST_SIZE];
-		FsHash::hash_once(d_ab, sent_ab.data(), static_cast<int64_t>(sent_ab.size()));
-		FsHash::hash_once(d_ba, sent_ba.data(), static_cast<int64_t>(sent_ba.size()));
+		char d_ab[Hash::DIGEST_SIZE], d_ba[Hash::DIGEST_SIZE];
+		char both[2 * Hash::DIGEST_SIZE], d_both[Hash::DIGEST_SIZE];
+		Hash::hash_once(d_ab, sent_ab.data(), static_cast<int64_t>(sent_ab.size()));
+		Hash::hash_once(d_ba, sent_ba.data(), static_cast<int64_t>(sent_ba.size()));
 		std::memcpy(both, d_ab, sizeof(d_ab));
 		std::memcpy(both + sizeof(d_ab), d_ba, sizeof(d_ba));
-		FsHash::hash_once(d_both, both, sizeof(both));
+		Hash::hash_once(d_both, both, sizeof(both));
 		const block want_ab = first_block(d_ab), want_ba = first_block(d_ba);
 		const block want_both = first_block(d_both);
 		const block as = a.get_send_digest(), br = b.get_recv_digest();

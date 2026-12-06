@@ -276,6 +276,13 @@ metadata is numeric (see the README's version guidance).
   instead of a square root per candidate: when the first candidate's g(x) is
   not a square, the second candidate's root comes from the same exponentiation
   by three field multiplications. It returns the same points.
+- One build option picks the hash: `EMP_HASH_BACKEND` (`sha256`, the default,
+  or `blake3`) sets `emp::Hash` and the `IOChannel` Fiat–Shamir transcript
+  together, and BLAKE3 is compiled in only when it is selected.
+  `IOChannel::enable_fs(send_first)` takes no hash parameter, and the
+  transcript state is a `std::optional` over `Hash`. Transcripts and digests
+  are unchanged under either hash. `IOChannel`'s layout changed, so every
+  library that links emp-tool needs a rebuild; a stale one fails to link.
 
 ### Removed
 
@@ -283,6 +290,11 @@ metadata is numeric (see the README's version guidance).
   (`runtime/execution/privacy_free.h`). Nothing in emp-tool used it, and it
   hashed under a caller-supplied fixed AES key with an XOR tweak, the shape
   MITCCRH no longer uses.
+- The CMake options `EMP_FS_HASH` and `EMP_WITH_BLAKE3`, and the
+  `EMP_FS_HASH_DEFAULT` macro: the Fiat–Shamir transcript always uses `Hash`,
+  and `HashT<HashOption::blake3>` exists only in a `blake3` build.
+  `FsVariantAbiMarker` goes with them; `HashAbiMarker` is now checked in every
+  build and covers the transcript's layout.
 
 ### Fixed
 

@@ -70,9 +70,7 @@ API may change from one alpha tag to the next and before the final `1.0.0`.
 | `EMP_TOOL_BUILD_BENCHMARKS` | `OFF` | Build throughput benchmarks under `bench/`; not registered with `ctest`. |
 | `EMP_TOOL_BUILD_TOOLS` | `ON` when top-level | Build command-line tools such as `empbc-tool`. |
 | `EMP_TOOL_INSTALL` | `ON` when top-level | Generate install + export rules. |
-| `EMP_WITH_BLAKE3` | `OFF` | Compile the vendored BLAKE3 backend so `HashT<HashOption::blake3>` is usable while the default `Hash` stays `sha256`. Auto-`ON` when `EMP_HASH_BACKEND` or `EMP_FS_HASH` is `blake3`. |
-| `EMP_HASH_BACKEND` | `sha256` | Default `emp::Hash` backend (`sha256` or `blake3`); changes every hash use, transcript-wide. Inherited by consumers. |
-| `EMP_FS_HASH` | `default` | Fiat–Shamir transcript hash only (`default` = follow `EMP_HASH_BACKEND`, `sha256`, `blake3`); commitments/RO keep `emp::Hash`. Inherited by consumers; both parties must build with the same value. |
+| `EMP_HASH_BACKEND` | `sha256` | The hash behind `emp::Hash`, and so behind commitments, `RO`'s block and digest outputs and the Fiat–Shamir transcript: `sha256` (OpenSSL) or `blake3` (vendored, compiled in only when selected). Hashing to a curve keeps the curve's RFC 9380 suite. Inherited by consumers; both parties must build with the same value. |
 | `EMP_DETERMINISTIC_MODE` | `OFF` | Deterministic, insecure randomness for wire-byte tests (see "Wire-byte equivalence" below). Inherited by consumers. |
 
 ## Consuming from another CMake project
@@ -146,8 +144,8 @@ emp-tool/
 ```
 
 The vendored BLAKE3 sources live in `third_party/blake3/` at the repository
-root. They are compiled into `libemp-tool` when `EMP_WITH_BLAKE3` is on, set
-directly or by selecting a blake3 backend.
+root. They are compiled into `libemp-tool` when `EMP_HASH_BACKEND` is
+`blake3`.
 
 Circuit values are the typed values in `circuits/typed.h`: `Bit_T<Ctx>`,
 `UInt_T<Ctx,N>`, `Int_T<Ctx,N>`, `Float_T<Ctx,W>` and `BitVec_T<Ctx,N>`. Each
@@ -282,6 +280,11 @@ ro.absorb((uint64_t)7).absorb(sid);              // typed, length-framed fields
 block h = ro.squeeze_block();                    // or squeeze_digest / squeeze_point
 ```
 
+`squeeze_block` and `squeeze_digest` hash with `Hash`, so they follow
+`EMP_HASH_BACKEND`. `squeeze_point` hashes to the curve with the curve's
+RFC 9380 suite, SHA-384 on P-384 and SHA-256 on P-256, whatever the build's
+hash.
+
 ### GF(2^128) multiplication
 
 `block` is a typedef for `__m128i`, so the f2k kernels accept it directly.
@@ -340,7 +343,8 @@ io->enable_fs(party == ALICE);                   // exactly one party passes tru
 block chal = io->get_digest();                   // both parties derive the same block
 ```
 
-Both parties must select the same transcript hash (CMake `EMP_FS_HASH`).
+The transcripts use `Hash`, so both parties must build with the same
+`EMP_HASH_BACKEND`.
 `get_send_digest()` / `get_recv_digest()` snapshot one direction. They check
 for wire regressions without the files `TraceIO` writes.
 

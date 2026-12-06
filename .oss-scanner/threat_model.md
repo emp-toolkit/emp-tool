@@ -136,11 +136,8 @@ Ways to run things:
 - Point decoding: `test/runtime/test_ecc.cpp`.
 - Padding and transcript checks: `test/runtime/test_io_channel.cpp`.
 - Garbling: `test/runtime/test_halfgate.cpp`.
-- Other configurations can be built offline from `/src`, because the
-  BLAKE3 backend is vendored:
-  - `-DEMP_HASH_BACKEND=blake3`
-  - `-DEMP_FS_HASH=blake3`
-  - `-DEMP_WITH_BLAKE3=ON`
+- The BLAKE3 configuration can be built offline from `/src`, because the
+  BLAKE3 backend is vendored: `-DEMP_HASH_BACKEND=blake3`.
 
 ## How we rate severity
 
