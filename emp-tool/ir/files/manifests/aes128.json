@@ -1,9 +1,9 @@
 {
   "name": "aes128.empbc",
-  "sha256": "c82fef4a92fed7170f5251b8b61faf27563c7fc8b2ff6ef56a58fc07c2e1ca41",
+  "sha256": "683a35be6cb774d33e826a8b2752414721e93800ec2611d63d79f53d376c1e24",
   "num_inputs": 256,
   "num_outputs": 128,
-  "num_gates": 39056,
+  "num_gates": 36472,
   "num_and": 5600,
   "and_depth": 40
 }

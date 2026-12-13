@@ -23,188 +23,325 @@ namespace crypto {
 
 namespace detail {
 
-// AES S-box: 28 ANDs at AND-depth 4, 103 XORs, 27 NOTs. Straight-line program
-// aes-sbox-a28-ad4-g131-gd32-xx103-47 of the NIST Circuit Complexity repository
-// (usnistgov/Circuits; contributed by Milad Nasr, 2026): Boyar-Peralta tower
-// field with 9 level-one products, a 6-AND GF(2^4) inversion at AND-depth 2 and
-// 13 output products. Its XNORs are XORs with the complement carried along and
-// a NOT only where a complemented wire meets an AND or an output.
-// Public bit convention: U[0]=LSB, U[7]=MSB; S[0]=LSB, S[7]=MSB. The program
-// names bits MSB-first, so indices flip once at entry/exit (no gates).
+// AES S-box: 28 ANDs at AND-depth 4, 103 XORs, 22 NOTs (153 gates total).
+// Straight-line program aes-sbox-a28-ad4-g131-gd31-xx103-43 of the NIST
+// Circuit Complexity repository (usnistgov/Circuits; contributed by Milad Nasr,
+// 2026), as composed in verifyhash/aes-full-boolean-circuits
+// (doi:10.5281/zenodo.25099403): Boyar-Peralta tower field with 9 level-one
+// products, a 6-AND GF(2^4) inversion at AND-depth 2, and 13 output products.
+// Its XNORs are lowered to XORs with complement polarity carried along and a
+// NOT emitted only where a complemented wire meets an AND or an output.
+// Bit convention: U[0]=LSB, U[7]=MSB; S[0]=LSB, S[7]=MSB.
 template <BooleanContext Ctx>
-inline void aes_sbox(Ctx& ctx, const typename Ctx::Wire U_lsb[8], typename Ctx::Wire S_lsb[8]) {
+inline void aes_sbox(Ctx& ctx, const typename Ctx::Wire U[8], typename Ctx::Wire S[8]) {
 	using W = typename Ctx::Wire;
+	// Local shorthands for BooleanContext gate emitters (28 AND, 103 XOR, 22 NOT).
 	auto X  = [&](W a, W b) { return ctx.xor_gate(a, b); };
 	auto An = [&](W a, W b) { return ctx.and_gate(a, b); };
 	auto Nt = [&](W a)      { return ctx.not_gate(a); };
-	W U[8];
-	for (int i = 0; i < 8; ++i) U[i] = U_lsb[7 - i];
-	const W w_t1 = X(U[2], U[7]);
-	const W w_t2 = X(U[0], U[3]);
-	const W w_t3 = X(U[0], U[6]);
-	const W w_t4 = X(U[3], U[5]);
-	const W w_t5 = X(U[0], U[5]);
-	const W w_t6 = X(U[1], w_t1);
-	const W w_t7 = X(U[4], w_t1);
-	const W w_t8 = X(w_t4, w_t3);
-	const W w_t9 = X(U[6], w_t6);
-	const W w_t10 = X(U[0], w_t6);
-	const W w_a1 = An(w_t6, w_t3);
-	const W w_t11 = X(w_t7, w_t9);
-	const W w_t12 = X(w_t2, w_t11);
-	const W w_t13 = X(w_t8, w_t11);
-	const W w_t14 = X(U[5], w_t11);
-	const W w_t15 = X(U[2], w_t12);
-	const W w_t16 = X(U[7], w_t14);
-	const W w_t17 = X(U[1], w_t14);
-	const W n_t1 = Nt(w_t1);
-	const W n_t13 = Nt(w_t13);
-	const W w_a2 = An(n_t1, n_t13);
-	const W w_a3 = An(U[4], w_t12);
-	const W n_t14 = Nt(w_t14);
-	const W n_t2 = Nt(w_t2);
-	const W w_a4 = An(n_t14, n_t2);
-	const W w_t18 = X(w_a1, w_a2);
-	const W w_t19 = X(w_t14, w_t15);
-	const W w_t20 = X(w_a2, w_a4);
-	const W w_t21 = X(U[2], w_t17);
-	const W w_a5 = An(w_t16, w_t9);
-	const W n_t5 = Nt(w_t5);
-	const W n_t15 = Nt(w_t15);
-	const W w_a6 = An(n_t5, n_t15);
-	const W n_t17 = Nt(w_t17);
-	const W n_t7 = Nt(w_t7);
-	const W w_a7 = An(n_t17, n_t7);
-	const W w_t22 = X(w_a3, w_a5);
-	const W w_t23 = X(w_t20, w_t17);
-	const W w_t24 = X(w_a1, w_a5);
-	const W w_t25 = X(w_a7, w_t13);
-	const W w_t26 = X(w_t6, w_t19);
-	const W n_t4 = Nt(w_t4);
-	const W n_t19 = Nt(w_t19);
-	const W w_a8 = An(n_t4, n_t19);
-	const W w_a9 = An(w_t10, w_t21);
-	const W w_t27 = X(w_t18, w_t22);
-	const W w_t28 = X(w_a7, w_a8);
-	const W w_t29 = X(w_a9, w_t24);
-	const W w_t30 = X(w_a6, w_t28);
-	const W w_t31 = X(w_t28, w_t23);
-	const W w_t32 = X(w_t29, w_t25);
-	const W w_t33 = X(w_a3, w_t30);
-	const W w_t34 = X(w_t22, w_t32);
-	const W w_t35 = X(w_t18, w_t32);
-	const W w_t36 = X(w_a8, w_t32);
-	const W w_t37 = X(w_t33, w_t31);
-	const W w_a10 = An(w_t31, w_t35);
-	const W w_t38 = X(w_a10, w_t34);
-	const W n_t34 = Nt(w_t34);
-	const W w_a11 = An(w_t37, n_t34);
-	const W w_t39 = X(w_a11, w_t38);
-	const W w_t40 = X(w_a11, w_t35);
-	const W w_a12 = An(w_t38, w_t33);
-	const W w_t41 = X(w_a12, w_t39);
-	const W n_t27 = Nt(w_t27);
-	const W n_t39 = Nt(w_t39);
-	const W w_a13 = An(n_t27, n_t39);
-	const W w_a14 = An(n_t34, n_t39);
-	const W n_t40 = Nt(w_t40);
-	const W w_a15 = An(n_t40, w_t33);
-	const W w_t42 = X(w_a13, w_t35);
-	const W w_t43 = X(w_a14, w_t1);
-	const W w_t44 = X(w_a11, w_a15);
-	const W w_t45 = X(w_t17, w_t41);
-	const W w_t46 = X(w_t15, w_t42);
-	const W w_t47 = X(w_t43, w_t12);
-	const W w_t48 = X(U[3], w_t44);
-	const W w_t49 = X(U[6], w_t45);
-	const W w_t50 = X(w_t1, w_t44);
-	const W w_t51 = X(w_t44, w_t13);
-	const W w_t52 = X(U[4], w_t42);
-	const W w_t53 = X(w_t48, w_t49);
-	const W w_t54 = X(w_t26, w_t46);
-	const W w_t55 = X(w_t5, w_t50);
-	const W n_t45 = Nt(w_t45);
-	const W w_a16 = An(n_t45, w_t51);
-	const W n_t43 = Nt(w_t43);
-	const W n_t52 = Nt(w_t52);
-	const W w_a17 = An(n_t43, n_t52);
-	const W w_t56 = X(w_t26, w_t53);
-	const W w_t57 = X(w_t50, w_t54);
-	const W w_t58 = X(w_a12, w_a16);
-	const W n_t47 = Nt(w_t47);
-	const W n_t54 = Nt(w_t54);
-	const W w_a18 = An(n_t47, n_t54);
-	const W w_a19 = An(w_t55, w_t53);
-	const W w_t59 = X(w_t2, w_t56);
-	const W w_t60 = X(w_t8, w_t57);
-	const W w_t61 = X(w_a18, w_t37);
-	const W w_a20 = An(w_t56, w_t48);
-	const W w_t62 = X(w_t47, w_t59);
-	const W w_t63 = X(w_t46, w_t60);
-	const W w_t64 = X(U[1], w_t59);
-	const W w_t65 = X(U[7], w_t60);
-	const W w_t66 = X(w_a14, w_t61);
-	const W w_t67 = X(w_t5, w_t62);
-	const W w_t68 = X(w_t36, w_t66);
-	const W w_a21 = An(w_t63, w_t64);
-	const W w_t69 = X(w_t46, w_t67);
-	const W w_t70 = X(w_t14, w_t67);
-	const W w_t71 = X(w_a20, w_t68);
-	const W w_t72 = X(U[3], w_t69);
-	const W w_t73 = X(w_t49, w_t69);
-	const W w_t74 = X(w_t50, w_t70);
-	const W w_t75 = X(U[7], w_t69);
-	const W w_a22 = An(w_t57, w_t69);
-	const W w_t76 = X(w_t6, w_t72);
-	const W w_t77 = X(w_t2, w_t73);
-	const W w_t78 = X(w_t15, w_t72);
-	const W w_t79 = X(w_a18, w_a22);
-	const W w_a23 = An(w_t62, w_t73);
-	const W n_t74 = Nt(w_t74);
-	const W w_a24 = An(n_t74, w_t75);
-	const W w_t80 = X(w_t19, w_t77);
-	const W w_t81 = X(w_a23, w_t71);
-	const W w_a25 = An(w_t76, w_t60);
-	const W w_a26 = An(w_t67, w_t77);
-	const W w_a27 = An(w_t65, w_t78);
-	const W w_t82 = X(w_a18, w_a26);
-	const W w_t83 = X(w_a25, w_t58);
-	const W w_t84 = X(w_a27, w_t79);
-	const W w_S2 = X(w_t58, w_t81);
-	const W w_a28 = An(w_t80, w_t70);
-	const W w_t85 = X(w_t82, w_t42);
-	const W w_S4 = X(w_a21, w_t83);
-	const W w_S6 = X(w_a17, w_t84);
-	const W w_t86 = X(w_t84, w_t42);
-	const W w_t87 = X(w_a25, w_t85);
-	const W w_t88 = X(w_S6, w_t68);
-	const W w_t89 = X(w_a24, w_t86);
-	const W w_t90 = X(w_t85, w_t71);
-	const W w_t91 = X(w_S4, w_t88);
-	const W w_t92 = X(w_t29, w_t89);
-	const W w_t93 = X(w_a24, w_t90);
-	const W w_S0 = X(w_t87, w_t91);
-	const W w_t94 = X(w_a28, w_t91);
-	const W w_S5 = X(w_t83, w_t93);
-	const W w_t95 = X(w_a19, w_t93);
-	const W w_S1 = X(w_a27, w_t94);
-	const W w_S3 = X(w_t92, w_t94);
-	const W w_S7 = X(w_t86, w_t95);
-	const W n_S0 = Nt(w_S0);
-	const W n_S1 = Nt(w_S1);
-	const W n_S2 = Nt(w_S2);
-	const W n_S3 = Nt(w_S3);
-	const W n_S5 = Nt(w_S5);
-	const W n_S6 = Nt(w_S6);
-	const W n_S7 = Nt(w_S7);
-	S_lsb[7] = n_S0;
-	S_lsb[6] = n_S1;
-	S_lsb[5] = n_S2;
-	S_lsb[4] = n_S3;
-	S_lsb[3] = w_S4;
-	S_lsb[2] = n_S5;
-	S_lsb[1] = n_S6;
-	S_lsb[0] = n_S7;
+
+	// Top linear layer and first non-linear terms (AND-depth 1).
+	const W t1 = X(U[0], U[5]);
+	const W t2 = X(U[4], U[7]);
+	const W t3 = X(U[2], U[4]);
+	const W t4 = X(U[1], U[7]);
+	const W t5 = X(U[2], U[7]);
+	const W t6 = X(U[6], t1);
+	const W t7 = X(U[3], t1);
+	const W t8 = X(t3, t4);
+	const W t9 = X(U[1], t6);
+	const W t10 = X(U[7], t6);
+	const W a1 = An(t4, t6);
+	const W t11 = X(t7, t9);
+	const W t12 = X(t2, t11);
+	const W t13 = X(t8, t11);
+	const W t14 = X(U[2], t11);
+	const W t15 = X(U[5], t12);
+	const W t16 = X(U[0], t14);
+	const W t17 = X(U[6], t14);
+	const W a2 = An(U[3], t12);
+	const W n_t1 = Nt(t1);
+	const W n_t13 = Nt(t13);
+	const W a3 = An(n_t1, n_t13);
+	const W n_t2 = Nt(t2);
+	const W n_t14 = Nt(t14);
+	const W a4 = An(n_t2, n_t14);
+	const W t18 = X(a3, a4);
+	const W t19 = X(a1, a3);
+	const W t20 = X(U[5], t17);
+	const W t21 = X(t14, t15);
+	const W a5 = An(t9, t16);
+	const W n_t5 = Nt(t5);
+	const W n_t15 = Nt(t15);
+	const W a6 = An(n_t5, n_t15);
+	const W n_t7 = Nt(t7);
+	const W n_t17 = Nt(t17);
+	const W a7 = An(n_t7, n_t17);
+	const W t22 = X(a1, a5);
+	const W t23 = X(a2, a6);
+	const W t24 = X(t17, t18);
+	const W t25 = X(t13, a7);
+	const W t26 = X(t6, t21);
+	const W a8 = An(t10, t20);
+	const W n_t3 = Nt(t3);
+	const W n_t21 = Nt(t21);
+	const W a9 = An(n_t3, n_t21);
+	const W t27 = X(a3, t22);
+	const W t28 = X(t23, t24);
+	const W t29 = X(t22, a8);
+	const W t30 = X(a7, a9);
+	const W t31 = X(a2, t27);
+	const W t32 = X(t25, t29);
+	const W t33 = X(t24, t30);
+	const W t34 = X(t23, t30);
+	const W t35 = X(a9, t28);
+	const W t36 = X(t19, t32);
+	const W t37 = X(t31, t36);
+	const W a10 = An(t33, t36);
+	const W t38 = X(t37, a10);
+	const W n_t37 = Nt(t37);
+	// Intermediate tower-field inversion products (AND-depth 2).
+	const W a11 = An(t28, n_t37);
+	const W t39 = X(t38, a11);
+	const W t40 = X(t36, a11);
+	const W a12 = An(t34, t38);
+	const W t41 = X(t17, a12);
+	const W n_t31 = Nt(t31);
+	const W n_t39 = Nt(t39);
+	const W a13 = An(n_t31, n_t39);
+	const W a14 = An(n_t37, n_t39);
+	const W n_t40 = Nt(t40);
+	const W a15 = An(t34, n_t40);
+	const W t42 = X(t36, a13);
+	const W t43 = X(t1, a14);
+	const W t44 = X(a11, a15);
+	const W t45 = X(t39, t41);
+	const W t46 = X(t32, a14);
+	const W t47 = X(t15, t42);
+	const W t48 = X(t12, t43);
+	const W t49 = X(U[4], t44);
+	const W t50 = X(U[1], t45);
+	const W t51 = X(t1, t44);
+	const W t52 = X(t13, t44);
+	const W t53 = X(t35, t46);
+	const W t54 = X(U[3], t42);
+	const W t55 = X(t49, t50);
+	const W t56 = X(t26, t47);
+	const W t57 = X(t5, t51);
+	const W n_t45 = Nt(t45);
+	const W a16 = An(n_t45, t52);
+	const W n_t54 = Nt(t54);
+	const W a17 = An(t43, n_t54);
+	const W t58 = X(t26, t55);
+	const W t59 = X(t51, t56);
+	const W t60 = X(a12, a16);
+	const W t61 = X(U[3], a17);
+	const W n_t48 = Nt(t48);
+	const W n_t56 = Nt(t56);
+	const W a18 = An(n_t48, n_t56);
+	const W a19 = An(t55, t57);
+	const W t62 = X(t2, t58);
+	const W t63 = X(t8, t59);
+	const W t64 = X(t42, a18);
+	const W t65 = X(t53, a18);
+	const W a20 = An(t49, t58);
+	const W t66 = X(t48, t62);
+	// Upper non-linear combination stage (AND-depth 3-4).
+	const W t67 = X(t47, t63);
+	const W t68 = X(U[6], t62);
+	const W t69 = X(U[0], t63);
+	const W t70 = X(t65, a20);
+	const W t71 = X(t5, t66);
+	const W t72 = X(t60, t70);
+	const W a21 = An(t67, t68);
+	const W t73 = X(t47, t71);
+	const W t74 = X(t60, a21);
+	const W t75 = X(t14, t71);
+	const W t76 = X(U[4], t73);
+	const W t77 = X(t50, t73);
+	const W t78 = X(t51, t75);
+	const W t79 = X(U[0], t73);
+	const W a22 = An(t59, t73);
+	const W t80 = X(t6, t76);
+	const W t81 = X(t2, t77);
+	const W t82 = X(t15, t76);
+	const W t83 = X(t64, a22);
+	const W a23 = An(t66, t77);
+	const W n_t78 = Nt(t78);
+	const W a24 = An(n_t78, t79);
+	const W t84 = X(t21, t81);
+	const W t85 = X(t72, a23);
+	const W t86 = X(t72, a24);
+	const W a25 = An(t63, t80);
+	const W a26 = An(t71, t81);
+	const W a27 = An(t69, t82);
+	const W t87 = X(t64, a26);
+	const W t88 = X(t74, a25);
+	const W t89 = X(t83, a27);
+	const W a28 = An(t75, t84);
+	const W t90 = X(a25, t87);
+	const W t91 = X(t65, t88);
+	const W t92 = X(t61, t89);
+	const W t93 = X(a24, t89);
+	const W t94 = X(t70, t87);
+	const W t95 = X(t91, t92);
+	const W t96 = X(t29, t93);
+	const W t97 = X(t86, t90);
+	const W t98 = X(t93, t94);
+	const W t99 = X(t90, t95);
+	const W t100 = X(a28, t95);
+	const W t101 = X(a19, t98);
+	const W t102 = X(a27, t100);
+	const W t103 = X(t96, t100);
+	// Bottom affine output layer (LSB-first: S[0] = bit 0, S[7] = bit 7).
+	// Constant XOR mask 0x63 is folded into the NOT gates on S[0], S[2], S[5].
+	const W n_t101 = Nt(t101);
+	S[0] = n_t101;
+	S[1] = t92;
+	const W n_t97 = Nt(t97);
+	S[2] = n_t97;
+	S[3] = t88;
+	S[4] = t103;
+	const W n_t85 = Nt(t85);
+	S[5] = n_t85;
+	S[6] = t102;
+	S[7] = t99;
+}
+
+// MixColumns on one 32-bit AES state column: 88 XORs at XOR-depth 5, 0 ANDs.
+// Straight-line program aes-mixcols-xor88-depth5 (Xiang et al., CRYPTO 2020;
+// NIST Circuit Complexity repository, as composed in
+// verifyhash/aes-full-boolean-circuits, doi:10.5281/zenodo.25099403).
+// Bit convention: LSB-first within each byte, 4 consecutive bytes per column.
+template <BooleanContext Ctx>
+inline void aes_mix_column(Ctx& ctx, const typename Ctx::Wire in[32], typename Ctx::Wire out[32]) {
+	using W = typename Ctx::Wire;
+	// 88-XOR straight-line MixColumns schedule at XOR-depth 5.
+	auto X = [&](W a, W b) { return ctx.xor_gate(a, b); };
+
+	// Depth-1 pairwise input XORs across the 4 column bytes.
+	const W m1 = X(in[23], in[31]);
+	const W m2 = X(in[7], in[15]);
+	const W m3 = X(in[15], in[31]);
+	const W m4 = X(in[0], in[8]);
+	const W m5 = X(in[1], in[17]);
+	const W m6 = X(in[17], in[25]);
+	const W m7 = X(in[1], in[9]);
+	const W m8 = X(in[3], in[11]);
+	const W m9 = X(in[11], in[27]);
+	const W m10 = X(in[10], in[26]);
+	const W m11 = X(in[18], in[26]);
+	const W m12 = X(in[4], in[20]);
+	const W m13 = X(in[20], in[28]);
+	const W m14 = X(in[4], in[12]);
+	const W m15 = X(in[5], in[29]);
+	const W m16 = X(in[13], in[21]);
+	const W m17 = X(in[5], in[21]);
+	const W m18 = X(in[6], in[30]);
+	const W m19 = X(in[14], in[22]);
+	const W m20 = X(in[14], in[30]);
+	// Depth-2 and depth-3 shared diffusion sub-expressions.
+	const W m21 = X(in[24], m1);
+	const W m22 = X(m2, m4);
+	const W m23 = X(in[0], m3);
+	const W m24 = X(m3, m9);
+	const W m25 = X(in[27], m1);
+	const W m26 = X(m2, m9);
+	const W m27 = X(m2, m8);
+	const W m28 = X(in[19], m11);
+	const W m29 = X(m5, m11);
+	const W m30 = X(in[2], m7);
+	const W m31 = X(in[2], m10);
+	const W m32 = X(in[29], m14);
+	const W m33 = X(in[13], m13);
+	const W m34 = X(m12, m17);
+	const W m35 = X(in[22], m16);
+	const W m36 = X(in[6], m15);
+	const W m37 = X(m17, m20);
+	const W m38 = X(in[7], m19);
+	const W m39 = X(m3, m20);
+	const W m40 = X(in[23], m18);
+	const W m41 = X(m4, m5);
+	const W m42 = X(in[16], m21);
+	const W m43 = X(in[16], m22);
+	const W m44 = X(m4, m21);
+	const W m45 = X(in[24], m23);
+	const W m46 = X(in[9], m22);
+	const W m47 = X(in[19], m25);
+	const W m48 = X(m10, m24);
+	const W m49 = X(m6, m31);
+	const W m50 = X(in[18], m31);
+	const W m51 = X(m29, m30);
+	const W m52 = X(m8, m28);
+	const W m53 = X(m12, m24);
+	const W m54 = X(in[12], m27);
+	const W m55 = X(m16, m32);
+	const W m56 = X(m15, m33);
+	const W m57 = X(m32, m34);
+	const W m58 = X(m33, m34);
+	const W m59 = X(m18, m35);
+	const W m60 = X(m19, m36);
+	const W m61 = X(m36, m37);
+	const W m62 = X(m35, m37);
+	const W m63 = X(m1, m38);
+	const W m64 = X(m38, m39);
+	const W m65 = X(m2, m40);
+	const W m66 = X(m39, m40);
+	const W m67 = X(m3, m43);
+	const W m68 = X(m23, m42);
+	const W m69 = X(in[25], m42);
+	const W m70 = X(m6, m46);
+	const W m71 = X(m26, m50);
+	const W m72 = X(m29, m49);
+	const W m73 = X(m30, m50);
+	const W m74 = X(m47, m52);
+	const W m75 = X(m48, m52);
+	const W m76 = X(in[28], m47);
+	const W m77 = X(m53, m54);
+	const W m78 = X(m13, m54);
+	const W m79 = X(m41, m45);
+	const W m80 = X(m45, m67);
+	const W m81 = X(m7, m69);
+	const W m82 = X(m28, m71);
+	const W m83 = X(m1, m75);
+	const W m84 = X(m71, m75);
+	const W m85 = X(m53, m76);
+	const W m86 = X(m14, m76);
+	const W m87 = X(m69, m79);
+	const W m88 = X(m46, m79);
+	// Map final 32 XOR outputs to column wires (4 consecutive LSB-first bytes).
+	out[0] = m80;
+	out[1] = m70;
+	out[2] = m73;
+	out[3] = m82;
+	out[4] = m78;
+	out[5] = m55;
+	out[6] = m62;
+	out[7] = m66;
+	out[8] = m68;
+	out[9] = m87;
+	out[10] = m51;
+	out[11] = m83;
+	out[12] = m85;
+	out[13] = m57;
+	out[14] = m59;
+	out[15] = m63;
+	out[16] = m44;
+	out[17] = m81;
+	out[18] = m49;
+	out[19] = m74;
+	out[20] = m86;
+	out[21] = m56;
+	out[22] = m61;
+	out[23] = m64;
+	out[24] = m67;
+	out[25] = m88;
+	out[26] = m72;
+	out[27] = m84;
+	out[28] = m77;
+	out[29] = m58;
+	out[30] = m60;
+	out[31] = m65;
 }
 
 // xtime: multiply by x in GF(2^8) with poly x^8+x^4+x^3+x+1.
@@ -296,41 +433,11 @@ inline void aes128_encrypt_block(Ctx& ctx, const typename Ctx::Wire plaintext[12
 			}
 		for (int i = 0; i < 128; ++i) state[i] = shifted[i];
 
-		// MixColumns (skip on final round)
+		// MixColumns (skip on final round): 88 XORs per column.
 		if (r != 10) {
 			W mixed[128];
-			for (int c = 0; c < 4; ++c) {
-				const W *col = state + c * 32;
-				const W *a = col + 0;
-				const W *b = col + 8;
-				const W *cc = col + 16;
-				const W *d = col + 24;
-
-				W t[8], ab[8], bc[8], cd[8], da[8];
-				W xab[8], xbc[8], xcd[8], xda[8];
-				for (int k = 0; k < 8; ++k) {
-					t[k]  = ctx.xor_gate(ctx.xor_gate(a[k], b[k]), ctx.xor_gate(cc[k], d[k]));
-					ab[k] = ctx.xor_gate(a[k], b[k]);
-					bc[k] = ctx.xor_gate(b[k], cc[k]);
-					cd[k] = ctx.xor_gate(cc[k], d[k]);
-					da[k] = ctx.xor_gate(d[k], a[k]);
-				}
-				aes_xtime<Ctx>(ctx, ab, xab);
-				aes_xtime<Ctx>(ctx, bc, xbc);
-				aes_xtime<Ctx>(ctx, cd, xcd);
-				aes_xtime<Ctx>(ctx, da, xda);
-
-				W *na = mixed + c * 32 + 0;
-				W *nb = mixed + c * 32 + 8;
-				W *nc = mixed + c * 32 + 16;
-				W *nd = mixed + c * 32 + 24;
-				for (int k = 0; k < 8; ++k) {
-					na[k] = ctx.xor_gate(a[k],  ctx.xor_gate(t[k], xab[k]));
-					nb[k] = ctx.xor_gate(b[k],  ctx.xor_gate(t[k], xbc[k]));
-					nc[k] = ctx.xor_gate(cc[k], ctx.xor_gate(t[k], xcd[k]));
-					nd[k] = ctx.xor_gate(d[k],  ctx.xor_gate(t[k], xda[k]));
-				}
-			}
+			for (int c = 0; c < 4; ++c)
+				aes_mix_column<Ctx>(ctx, state + c * 32, mixed + c * 32);
 			for (int i = 0; i < 128; ++i) state[i] = mixed[i];
 		}
 

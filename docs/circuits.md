@@ -209,9 +209,9 @@ transformation; on a big-endian host you'd byte-swap before feeding.
 
 ### Exceptions / things that flip
 
-- **Some published cryptographic circuits use MSB-first per-byte notation.** The
-  AES S-box straight-line program in
-  [aes128.h](../emp-tool/circuits/crypto/aes128.h) (`emp::circuit::crypto::aes_sbox`) is
-  written with `U[0]` = MSB of the byte. The function does a one-time index flip
-  (`U[i] = U_lsb[7-i]`) at entry and exit so callers see the LSB-first convention.
-  The flip emits zero gates — it's pure renaming.
+- **Some published cryptographic circuits use MSB-first per-byte notation.**
+  When importing such a straight-line program into `emp::circuit::crypto`,
+  rename inputs/outputs to match the LSB-first convention (either statically in
+  the straight-line program or via a zero-gate index flip at entry/exit) so
+  callers always see LSB-first bytes. (`emp::circuit::crypto::aes_sbox` in
+  [aes128.h](../emp-tool/circuits/crypto/aes128.h) is already indexed LSB-first.)
