@@ -15,11 +15,13 @@ emp-tool contains or distributes the following third-party material.
 - **Berkeley SoftFloat 3e** — BSD 3-Clause. Earlier generated circuit assets
   were derived from it; the complete notice is kept beside the `.empbc` assets
   in `emp-tool/ir/files/README.md`.
-- **AES S-box circuit** — the straight-line program
-  `aes-sbox-a28-ad4-g131-gd32-xx103-47` from the NIST Circuit Complexity
-  repository (github.com/usnistgov/Circuits), contributed by Milad Nasr, used
-  in `emp-tool/circuits/crypto/aes128.h` and the `aes128.empbc` asset. The
-  attribution is kept in `aes128.h`.
+- **AES S-box and MixColumns circuits** — straight-line programs
+  `aes-sbox-a28-ad4-g131-gd31-xx103-43` (contributed by Milad Nasr) and
+  `aes-mixcols-xor88-depth5` (Xiang et al., CRYPTO 2020) from the NIST Circuit
+  Complexity repository (github.com/usnistgov/Circuits), as composed in
+  verifyhash/aes-full-boolean-circuits (MIT License,
+  doi:10.5281/zenodo.25099403), used in `emp-tool/circuits/crypto/aes128.h` and
+  the `aes128.empbc` asset. The attribution is kept in `aes128.h`.
 
 This file is informational; the license texts named above govern their
 respective components.
